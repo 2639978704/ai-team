@@ -1,0 +1,69 @@
+# 知识库使用说明（README）
+
+本机路径：`E:\DSH-Workspace\KnowledgeBase`（正文不进仓库，仓库只放工具与规范）
+
+工具：`tools/kb.mjs` — 单文件、零依赖，Node ≥ 22.5（内置 `node:sqlite`）。
+本机实测：Node `v24.21.0`，SQLite `3.53.4`，FTS5 trigram 可用。
+
+## 30 秒上手
+
+```powershell
+cd E:\DSH-Workspace\Projects2\ai-team\dsh-workspace\knowledge-base\tools
+
+node kb.mjs init                                     # 初始化（已做，幂等）
+node kb.mjs add --title "标题" --tags "kb,tech" --text "正文"
+node kb.mjs search 关键词                            # 全文检索（中文可查）
+node kb.mjs tag kb                                   # 按标签列同类
+node kb.mjs related kb                               # 哪些标签常跟 kb 一起出现
+node kb.mjs get <id>                                 # 取一篇全文
+node kb.mjs verify                                   # 四条验收标准实跑一遍
+```
+
+## 常用命令
+
+| 命令 | 作用 |
+|---|---|
+| `init` | 建目录 + 首次建索引（幂等） |
+| `add --title T [--tags a,b] [--source S] (--text T \| --file F \| 管道)` | 存入一篇；自动扫敏感信息并拒绝入库 |
+| `search <词> [--tag T] [--limit N] [--json]` | 全文检索；中文短语走 FTS5 trigram，少于 3 字自动退化为 LIKE |
+| `tag <标签>` / `tags` / `related <标签>` | 标签归类与共现关联 |
+| `get <id\|路径片段>` | 打印全文 |
+| `list [--limit N]` | 最近更新 |
+| `import <目录\|文件> [--tags a,b] [--dry-run]` | 批量收编已有 md/txt（不改原件，复制进 `notes/imported/`） |
+| `reindex` | 从 Markdown 重建索引（删库也不丢数据） |
+| `export [--out DIR]` | 全量导出：Markdown + `notes.jsonl` + `manifest.json` + `tags.tsv` + `tar.gz` |
+| `backup [--keep N]` | 打包备份，默认保留 14 个 |
+| `doctor` | 索引与文件一致性自检（不一致时退出码 2） |
+| `stats` | 篇数、字符数、索引大小、备份数 |
+| `verify` | 四条验收标准自动自测（用临时数据，测完清理） |
+
+## 日常用法
+
+```powershell
+# 存一篇网页剪藏（正文从管道进来）
+Get-Content .\clip.md -Raw | node kb.mjs add --title "某篇教程" --tags "tech,howto" --source "https://example.com/x"
+
+# 收编一整个已有序言
+node kb.mjs import E:\某个文档目录 --tags "imported,tech" --dry-run   # 先看会导什么
+node kb.mjs import E:\某个文档目录 --tags "imported,tech"
+```
+
+## 设计要点
+
+- **正文是唯一事实来源**：`.kb\index.db` 随时可删，`node kb.mjs reindex` 全量重建（已实测）。
+- **中文检索**：FTS5 的 `unicode61` 不切中文，故用 `trigram`；trigram 要求 ≥3 字符，短词在 `search` 里自动退化为 `LIKE`。
+- **敏感信息闸门**：`add`/`import` 命中私钥、`sk-`、`ghp_`、`AKIA`、身份证、手机号、邮箱、明文密码即拒绝（`--force` 可覆盖，会留痕）。凭据只记「存放处」。
+- **每日自动备份**：每次 `add` 前若当天没备份就先打一包到 `backups\`，保留最近 14 个。
+- **零常驻进程**：不是服务，不占后台；要更勤的备份节奏需装计划任务（系统改动，先报 ZHOU）。
+
+## 恢复
+
+```powershell
+tar -xzf E:\DSH-Workspace\KnowledgeBase\backups\kb-20261130-233236.tar.gz -C E:\恢复目标
+node kb.mjs reindex
+```
+
+## 与 YU 记忆中枢的划界
+
+资料型内容（操作步骤、踩坑、参考、链接、代码片段）进本知识库；
+事实与决策（谁定了什么、排期、承诺）以 YU 为准，本库只放指针，不双写。
