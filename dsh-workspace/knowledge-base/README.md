@@ -7,8 +7,10 @@
 
 ## 30 秒上手
 
+工具装在知识库根目录（跟着数据走，切 git 分支也不丢）：`E:\DSH-Workspace\KnowledgeBase\kb.mjs`
+
 ```powershell
-cd E:\DSH-Workspace\Projects2\ai-team\dsh-workspace\knowledge-base\tools
+cd E:\DSH-Workspace\KnowledgeBase
 
 node kb.mjs init                                     # 初始化（已做，幂等）
 node kb.mjs add --title "标题" --tags "kb,tech" --text "正文"
@@ -18,6 +20,8 @@ node kb.mjs related kb                               # 哪些标签常跟 kb 一
 node kb.mjs get <id>                                 # 取一篇全文
 node kb.mjs verify                                   # 四条验收标准实跑一遍
 ```
+
+仓库里的 `tools/kb.mjs` 是版本库副本（进 PR、可回滚）；本机实际调用的是根目录那份。更新工具时两份一起改。
 
 ## 常用命令
 
