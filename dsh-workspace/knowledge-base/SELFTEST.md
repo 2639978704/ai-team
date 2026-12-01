@@ -153,6 +153,67 @@ verify                         → 仍 4/4
 
 设计取舍：**永不物理删除**。`remove` 只是挪到 `trash/`，真删由人自己在文件系统里做——符合「不删除数据」的边界。
 
+## 2026-12-01 21:xx 按 Codex 二审（PR #4）修四处 + 补回归测试
+
+二审打回四处，全在 `tools/kb.mjs`，逐条修完并补了 `tools/regress.mjs`（零依赖，每条都在**隔离临时库**里真跑，不碰真实库）。
+
+| 二审意见 | 修法 | 回归用例 |
+|---|---|---|
+| #1 重复收编覆盖已有内容、还原路径不对 | `import` 用 `notesById()` 按 id 查重，同源再导跳过不覆盖；`remove`/`restore`/`add` 一律走 `uniquePath()`，同名退 `-2`；`remove` 把原相对路径记进 `.kb/trash-map.json`，`restore` 按记录**原位**还原 | `#1a` `#1b` `#1c` |
+| #2 导出复用目录混入残留、包缺 `tags.tsv` | `export` 改为先在 `mkdtempSync` 独立 staging 生成，按 manifest 清单打包，核对归档条目数后再落到 `--out`；`tags.tsv` 进清单；新增 `assets/` 默认纳入（`--no-assets` 关闭） | `#2a` `#2b` |
+| #3 敏感检查只扫正文，frontmatter 漏检 | 新增 `assertNoSecrets(doc)`，`add`/`import` 都在 `renderFrontmatter()` **之后**对整份落盘文档扫描，title/tags/source/body 全覆盖；`--force` 放行留痕 | `#3a` `#3b` |
+| #4 备份入口不全 | `autoBackupOnceADay()` 补进 `import`/`remove`/`restore`（原先只有 `add`） | `#4` |
+
+### 回归测试输出
+
+```
+node tools/regress.mjs
+
+✅ #1a import 同一来源两次：第二次跳过，不覆盖、不新增同 ID 文件
+   首导 1 篇，重导 0 篇且内容未变（同源笔记-11c8c85535e2.md）
+✅ #1b remove 两次不许覆盖回收站里的旧副本
+   trash 里两份都在：ccd1102fbc9b-回收站覆盖测试-ccd1102fbc9b.md / ccd1102fbc9b-回收站覆盖测试.md
+✅ #1c restore 回原相对路径，且 restore→重导 后 doctor exit 0
+   notes/imported/还原路径笔记-6358fca32af3.md → remove → restore 原位；重导被拒；doctor exit 0
+✅ #2a 复用同一 --out 目录：只含本轮笔记，不复用残留
+   两轮导出写入同一目录：manifest.notes=2、归档 5 条、含 tags.tsv、无残留
+✅ #2b assets/ 默认纳入全量导出，--no-assets 可关闭
+   默认带 assets（1 个），--no-assets 关闭；两次归档均含 tags.tsv
+✅ #3a import：敏感值只在 frontmatter（title/tags/source）也必须整篇拒绝
+   全部拒绝并留痕：title/邮箱、title/密码、tags/邮箱、tags/密码、source/邮箱、source/密码
+✅ #3b add：敏感值只在 title/tags/source 也必须拒绝（含 --force 留痕放行）
+   title/tags/source 三处均拒绝；--force 放行并留痕
+✅ #4 add/import/remove/restore 每个入口都触发当天首次备份
+   add=1、import=1、remove=1、restore=1、同日不重复
+
+结果: 8/8 通过
+```
+
+**这套测试本身有区分度**（不是写完就绿的摆设）：同一套用例指向**修复前**那份 `kb.mjs`（本机库根目录的旧版），结果是 **1/8 通过**——`#1a` `#1c` `#2a` `#2b` `#3a` `#3b` `#4` 全红，只有 `#1b` 侥幸通过（旧版 `renameSync` 恰好没撞名）。
+
+### 真实库（副本）上的验收
+
+拿本机真实知识库 `E:\DSH-Workspace\KnowledgeBase`（6 篇）复制到临时目录，用新版工具跑：
+
+```
+node tools/kb.mjs verify   → 结果: 4/4 通过
+node tools/kb.mjs doctor   → 笔记文件: 6  索引记录: 6
+                             索引未含: 0  文件缺失: 0  已改动待重建: 0
+                             结论: 索引与文件一致 (exit 0)
+node tools/kb.mjs backup   → 已备份 6 篇 (4592 字节)
+node tools/kb.mjs export   → 已全量导出 6 篇，归档 9 条
+manifest.notes=6 assets=0 files=9，与 tar 条目 9 条一致
+tar -xzf → exit 0
+逐文件 SHA256 比对：源 6 个 vs 解出 6 个，mismatches: 0
+```
+
+> 同上一条注：`tar -tzf` 列表在 Windows 控制台显示乱码是 bsdtar 打印到 GBK 控制台的显示问题；从文件系统读出的解包文件名是正确中文，以解包结果 + SHA256 为准。
+
+### 写测试时踩到的两个坑（记下来免得下次再踩）
+
+1. `execFileSync` 成功时**只返回 stdout**，stderr 丢掉——`--force` 的「警告: 已用 --force…」写在 stderr，用它断言会永远失败。改用 `spawnSync` 同时拿 stdout/stderr。
+2. 空库里 `autoBackupOnceADay()` 会（正确地）跳过——没有笔记可备份。备份用例必须先放一篇底稿进库，否则测的第一个 `add` 测的根本不是备份逻辑。
+
 ## 还没做 / 需要 ZHOU 拍板的
 
 1. **备份节奏**：现在是「每次写入前检查当天是否已备份」，够日常用。若要严格定时（如每天 03:00 自动跑，即使当天没写），需要装 Windows 计划任务——属于改系统设置，按铁律 3 先报 ZHOU，未擅自执行。

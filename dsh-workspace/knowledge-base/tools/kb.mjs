@@ -28,6 +28,7 @@
  * 环境变量: KB_ROOT 知识库根目录（默认 E:\DSH-Workspace\KnowledgeBase）
  */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import crypto from 'node:crypto';
@@ -61,6 +62,20 @@ function scanSecrets(text) {
   return SECRET_PATTERNS.filter(p => p.re.test(text)).map(p => p.name);
 }
 
+// 铁律 1 的落盘检查：扫的是**最终写进文件的那份文档**，不是只扫正文。
+// 二审 #3 指出旧版 import 只扫 body，email/password 藏在 frontmatter 的 title/tags 里照样落盘；
+// 现在 add 和 import 都在 renderFrontmatter 之后再调用本函数，title/tags/source/body 全覆盖。
+function assertNoSecrets(doc) {
+  const hits = scanSecrets(doc);
+  if (!hits.length) return;
+  if (has('force')) {
+    console.error(`警告: 已用 --force 跳过敏感检查（${hits.join('、')}）`);
+    return;
+  }
+  die(`拒绝入库：疑似敏感信息（${hits.join('、')}）。铁律 1 要求密码/密钥/验证码/证件号/联系方式不入库，只记存放处。` +
+      `\n请删掉或以「存放处：<位置>」代替后重试；确属误判可加 --force。`);
+}
+
 // ---------------------------------------------------------------- utils
 const nowIso = () => new Date().toISOString().replace(/\.\d+Z$/, 'Z');
 const die = (msg) => { console.error('错误: ' + msg); process.exit(1); };
@@ -87,8 +102,64 @@ function walk(dir, out = []) {
   return out;
 }
 
+// 所有文件（不限扩展名）。导出打包要用：walk() 只认 .md/.txt，
+// 二审 #2 就是因为它漏了 tags.tsv，tar.gz 里才有 3 个文件而不是 4 个。
+function walkAll(dir, out = []) {
+  if (!fs.existsSync(dir)) return out;
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) walkAll(p, out);
+    else out.push(p);
+  }
+  return out;
+}
+
 function slugify(s) {
   return String(s).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'note';
+}
+
+// 不覆盖任何已有文件：目标存在就退到 `<名字>-2`、`-3`……
+// remove 往回收站挪、add 写新笔记都走这里（二审 #1：旧版 renameSync 会静默盖掉同名副本）。
+function uniquePath(p) {
+  if (!fs.existsSync(p)) return p;
+  const dir = path.dirname(p);
+  const ext = path.extname(p);
+  const base = path.basename(p, ext);
+  for (let i = 2; ; i++) {
+    const cand = path.join(dir, `${base}-${i}${ext}`);
+    if (!fs.existsSync(cand)) return cand;
+  }
+}
+
+// 回收站旁路映射：trash 里的文件名 -> 原始相对路径。
+// 放在 .kb/（可重建的元数据区），不往笔记正文里塞字段。
+// 二审 #1 指出旧版 restore 只会还原到 notes/<当月>/，import 重导就出现同 ID 两份文件。
+const TRASH_MAP = path.join(META, 'trash-map.json');
+function readTrashMap() {
+  try { const o = JSON.parse(fs.readFileSync(TRASH_MAP, 'utf8')); return o && typeof o === 'object' ? o : {}; }
+  catch { return {}; }
+}
+function writeTrashMap(map) {
+  ensureDir(META);
+  fs.writeFileSync(TRASH_MAP, JSON.stringify(map, null, 2) + '\n', 'utf8');
+}
+
+// 现有笔记 id -> 记录，用于 import 查重（不依赖索引，索引可能过期）
+function notesById() {
+  const m = new Map();
+  for (const f of walk(NOTES)) {
+    try { const r = noteRecord(f); if (!m.has(r.id)) m.set(r.id, r); } catch { /* 坏文件跳过 */ }
+  }
+  return m;
+}
+
+function copyTree(from, to) {
+  ensureDir(to);
+  for (const e of fs.readdirSync(from, { withFileTypes: true })) {
+    const s = path.join(from, e.name), d = path.join(to, e.name);
+    if (e.isDirectory()) copyTree(s, d);
+    else fs.copyFileSync(s, d);
+  }
 }
 
 function parseFrontmatter(text) {
@@ -195,20 +266,16 @@ function cmdAdd() {
   if (body.startsWith('---\n')) { const p = parseFrontmatter(body); body = p.body; }
   if (!title) die('缺少 --title');
 
-  const hits = scanSecrets(title + '\n' + tags.join(' ') + '\n' + body);
-  if (hits.length && !has('force')) {
-    die(`拒绝入库：疑似敏感信息（${hits.join('、')}）。铁律 1 要求密码/密钥/验证码/证件号/联系方式不入库，只记存放处。` +
-        `\n请删掉或以「存放处：<位置>」代替后重试；确属误判可加 --force。`);
-  }
-
   const t = nowIso();
   const id = crypto.createHash('sha1').update(title + t + body).digest('hex').slice(0, 12);
   const dir = path.join(NOTES, t.slice(0, 7));
   ensureDir(dir);
   const filename = `${slugify(title)}-${id}.md`;
-  const full = path.join(dir, filename);
-  autoBackupOnceADay();
+  const full = uniquePath(path.join(dir, filename));
+  // 先渲染成最终文档，再对**整份落盘内容**做敏感检查（title/tags/source/body 全覆盖）
   const doc = renderFrontmatter({ id, title, tags, created: t, updated: t, source }) + body.trim() + '\n';
+  assertNoSecrets(doc);
+  autoBackupOnceADay();
   fs.writeFileSync(full, doc, 'utf8');
 
   const db = openDb();
@@ -345,8 +412,13 @@ function cmdRemove() {
   ensureDir(TRASH);
   const src = path.join(KB_ROOT, r.path);
   if (!fs.existsSync(src)) die(`文件不存在：${r.path}`);
-  const dest = path.join(TRASH, `${r.id}-${path.basename(r.path)}`);
+  autoBackupOnceADay();
+  // 不覆盖：同一篇被 remove 两次时，旧副本不能被后一次盖掉（二审 #1 的真数据丢失点）
+  const dest = uniquePath(path.join(TRASH, `${r.id}-${path.basename(r.path)}`));
   fs.renameSync(src, dest);
+  const map = readTrashMap();
+  map[path.basename(dest)] = r.path;   // 记下原相对路径，restore 才能原位还原
+  writeTrashMap(map);
   reindex({ quiet: true });
   console.log(`已移到回收站: ${r.title} [${r.id}]\n  ${path.relative(KB_ROOT, dest)}\n还原: node kb.mjs restore ${path.basename(dest)}`);
 }
@@ -375,15 +447,24 @@ function cmdRestore() {
     die('一次只还原一篇');
   }
   const name = hits[0];
-  // 还原到 notes/<年月>/，年月取自文件名里的 id 前的日期，取不到就用今天
-  const m = /^(\d{4}-\d{2})/.exec(name);
-  const month = m ? m[1] : new Date().toISOString().slice(0, 7);
-  const destDir = path.join(NOTES, month);
-  ensureDir(destDir);
-  const dest = path.join(destDir, name.replace(/^[0-9a-f]{12}-/, ''));
+  // 还原到 remove 时记下的原相对路径；没有记录（旧版回收站里的文件）才退到 notes/<年月>/
+  const map = readTrashMap();
+  const recorded = map[name];
+  let rel = recorded;
+  if (!rel) {
+    const m = /^(\d{4}-\d{2})/.exec(name);
+    const month = m ? m[1] : new Date().toISOString().slice(0, 7);
+    rel = path.posix.join('notes', month, name.replace(/^[0-9a-f]{12}-/, ''));
+  }
+  // 禁止覆盖：原位已有文件时另存为 -2 后缀，绝不盖掉现有数据
+  const dest = uniquePath(path.join(KB_ROOT, ...rel.split('/')));
+  autoBackupOnceADay();
+  ensureDir(path.dirname(dest));
   fs.renameSync(path.join(TRASH, name), dest);
+  delete map[name];
+  writeTrashMap(map);
   reindex({ quiet: true });
-  console.log(`已还原: ${path.relative(KB_ROOT, dest)}`);
+  console.log(`已还原: ${path.relative(KB_ROOT, dest)}${recorded ? '' : '（无原路径记录，按年月归位）'}`);
 }
 
 // ---- 极简 tar 打包（ustar + PAX，无依赖），用于备份与导出
@@ -470,6 +551,9 @@ function stamp() {
 
 // 铁律 5：本地单机须自动备份。每次写入前检查“今天是否已备份”，没有就先备份一次。
 // 不装计划任务、不动系统设置；需要更勤的节奏再加计划任务，属于系统设置，先报 ZHOU。
+//
+// 二审 #4：旧版只有 add 调它，import/remove/restore 改了库却没备份。现在所有会改动
+// notes/ 的入口（add、import、remove、restore）写盘前统一调用本函数。
 function autoBackupOnceADay() {
   ensureDir(BACKUPS);
   const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
@@ -483,33 +567,78 @@ function autoBackupOnceADay() {
 }
 
 function cmdExport() {
-  const outDir = opt('out') || path.join(KB_ROOT, 'export', `kb-export-${stamp()}`);
-  if (outDir === true) die('--out 需要一个目录');
-  ensureDir(outDir);
-  const files = walk(NOTES);
-  const records = files.map(f => { const r = noteRecord(f); return { id: r.id, path: r.path, title: r.title, tags: r.tags, created: r.created, updated: r.updated, source: r.source, body: r.body }; });
-  // 1) Markdown 原件（保持目录结构）
-  for (const f of files) {
-    const dest = path.join(outDir, 'notes', path.relative(NOTES, f));
-    ensureDir(path.dirname(dest));
-    fs.copyFileSync(f, dest);
+  const requested = opt('out');
+  if (requested === true) die('--out 需要一个目录');
+  // 二审 #2：旧版直接往 --out 里写并 walk(outDir) 打包，复用目录时会把上一轮的残留文件打进新包，
+  // manifest 与实际归档不一致。现在一律先在本轮独立 staging 里生成，校验通过后再落到 --out。
+  const outDir = requested || path.join(KB_ROOT, 'export', `kb-export-${stamp()}`);
+  const includeAssets = !has('no-assets');   // assets/ 默认纳入全量导出，可用 --no-assets 关掉
+  const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-export-'));
+  let manifest, listed;
+  try {
+    const files = walk(NOTES);
+    const records = files.map(f => { const r = noteRecord(f); return { id: r.id, path: r.path, title: r.title, tags: r.tags, created: r.created, updated: r.updated, source: r.source, body: r.body }; });
+    // 1) Markdown 原件（保持目录结构）
+    for (const f of files) {
+      const dest = path.join(staging, 'notes', path.relative(NOTES, f));
+      ensureDir(path.dirname(dest));
+      fs.copyFileSync(f, dest);
+    }
+    // 2) 开放格式 JSONL（一行一篇，便于任何工具导入）
+    fs.writeFileSync(path.join(staging, 'notes.jsonl'), records.map(r => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+    // 3) 标签表
+    const tagCount = new Map();
+    for (const r of records) for (const t of r.tags) tagCount.set(t, (tagCount.get(t) || 0) + 1);
+    fs.writeFileSync(path.join(staging, 'tags.tsv'), [...tagCount.entries()].sort((a, b) => b[1] - a[1]).map(([t, n]) => `${t}\t${n}`).join('\n') + '\n', 'utf8');
+    // 4) assets/（二进制附件，单独目录，不影响 notes 计数）
+    const assetFiles = includeAssets ? walkAll(ASSETS) : [];
+    if (assetFiles.length) copyTree(ASSETS, path.join(staging, 'assets'));
+    // 5) manifest —— files 就是本轮实际要打包的清单，后面按它打包并核对
+    listed = [
+      ...files.map(f => path.posix.join('notes', path.relative(NOTES, f).replace(/\\/g, '/'))),
+      ...assetFiles.map(f => path.posix.join('assets', path.relative(ASSETS, f).replace(/\\/g, '/'))),
+      'notes.jsonl', 'manifest.json', 'tags.tsv',
+    ];
+    manifest = {
+      exportedAt: nowIso(), root: KB_ROOT, format: 'kb-export/1',
+      notes: records.length, assets: assetFiles.length, assetsIncluded: includeAssets,
+      tags: Object.fromEntries(tagCount), files: listed,
+    };
+    fs.writeFileSync(path.join(staging, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
+    // 6) 单文件归档：只打本轮清单里的文件，绝不 walk 目录（否则复活残留文件/漏掉 tsv）
+    const archive = tarGz(listed.map(rel => path.join(staging, ...rel.split('/'))), path.join(staging, 'kb-export.tar.gz'), staging);
+    // 7) 核对：归档里实际有几条，必须和清单条数一致
+    const entries = countTarEntries(archive.file);
+    if (entries !== listed.length) {
+      die(`归档条目 ${entries} 与清单 ${listed.length} 不一致，导出中止`);
+    }
+    fs.mkdirSync(outDir, { recursive: true });
+    for (const rel of [...listed, 'kb-export.tar.gz']) {
+      const s = path.join(staging, ...rel.split('/'));
+      const d = path.join(outDir, ...rel.split('/'));
+      ensureDir(path.dirname(d));
+      fs.copyFileSync(s, d);
+    }
+    console.log(`已全量导出 ${records.length} 篇${assetFiles.length ? ` + ${assetFiles.length} 个附件` : '（不含附件）'} -> ${outDir}\n归档: ${path.join(outDir, 'kb-export.tar.gz')} (${fs.statSync(path.join(outDir, 'kb-export.tar.gz')).size} 字节，${entries} 条)`);
+    if (has('json')) console.log(JSON.stringify(manifest, null, 2));
+  } finally {
+    fs.rmSync(staging, { recursive: true, force: true });
   }
-  // 2) 开放格式 JSONL（一行一篇，便于任何工具导入）
-  fs.writeFileSync(path.join(outDir, 'notes.jsonl'), records.map(r => JSON.stringify(r)).join('\n') + '\n', 'utf8');
-  // 3) manifest + 标签表
-  const tagCount = new Map();
-  for (const r of records) for (const t of r.tags) tagCount.set(t, (tagCount.get(t) || 0) + 1);
-  const manifest = {
-    exportedAt: nowIso(), root: KB_ROOT, format: 'kb-export/1',
-    notes: records.length, tags: Object.fromEntries(tagCount),
-    files: ['notes/**/*.md', 'notes.jsonl', 'manifest.json', 'tags.tsv'],
-  };
-  fs.writeFileSync(path.join(outDir, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
-  fs.writeFileSync(path.join(outDir, 'tags.tsv'), [...tagCount.entries()].sort((a, b) => b[1] - a[1]).map(([t, n]) => `${t}\t${n}`).join('\n') + '\n', 'utf8');
-  // 4) 单文件归档，便于拷贝
-  const archive = tarGz(walk(outDir).concat([path.join(outDir, 'manifest.json'), path.join(outDir, 'notes.jsonl')]), path.join(outDir, 'kb-export.tar.gz'), outDir);
-  console.log(`已全量导出 ${records.length} 篇 -> ${outDir}\n归档: ${archive.file} (${archive.bytes} 字节)`);
-  if (has('json')) console.log(JSON.stringify(manifest, null, 2));
+}
+
+// 数 tar 里真正的文件条目（跳过 PAX 扩展头和目录），用来核对打包结果
+function countTarEntries(file) {
+  const raw = zlib.gunzipSync(fs.readFileSync(file));
+  let n = 0, off = 0;
+  while (off + 512 <= raw.length) {
+    const header = raw.subarray(off, off + 512);
+    if (header.every(b => b === 0)) break;              // 结束标记
+    const size = parseInt(header.subarray(124, 136).toString('utf8').replace(/\0.*$/, '').trim() || '0', 8);
+    const type = String.fromCharCode(header[156]) || '0';
+    if (type === '0') n++;
+    off += 512 + Math.ceil(size / 512) * 512;
+  }
+  return n;
 }
 
 function cmdBackup() {
@@ -567,30 +696,39 @@ function cmdImport() {
   const tags = normTags(opt('tags', 'imported'));
   const dry = has('dry-run');
   const files = fs.statSync(src).isDirectory() ? walk(src) : [src];
-  let ok = 0, skipped = 0;
+  const existing = notesById();          // 已入库的 id，用于查重（二审 #1：重复收编不许覆盖）
+  let ok = 0, skipped = 0, dup = 0;
   const problems = [];
+  if (!dry && files.length) autoBackupOnceADay();   // 二审 #4：import 也要触发每日备份
   for (const f of files) {
     const raw = fs.readFileSync(f, 'utf8');
     if (raw.length > 2_000_000) { skipped++; problems.push(`${path.basename(f)}: 超过 2MB，跳过`); continue; }
     const { meta, body } = parseFrontmatter(raw);
     if (!body.trim()) { skipped++; continue; }
-    const hits = scanSecrets(body);
-    if (hits.length) { skipped++; problems.push(`${path.basename(f)}: 含${hits.join('、')}，未导入`); continue; }
-    if (dry) { ok++; continue; }
     const id = crypto.createHash('sha1').update(f + raw).digest('hex').slice(0, 12);
-    const dest = path.join(NOTES, 'imported', `${slugify(path.basename(f, path.extname(f)))}-${id}.md`);
-    ensureDir(path.dirname(dest));
+    const prev = existing.get(id);
+    if (prev) { dup++; problems.push(`${path.basename(f)}: 同来源已在库里（[${id}] ${prev.path}），跳过不覆盖`); continue; }
+    // 渲染成最终文档后整份检查：title/tags/source/body 全落盘字段都扫（二审 #3）
     const doc = renderFrontmatter({
       id, title: meta.title || path.basename(f, path.extname(f)),
       tags: normTags([...(Array.isArray(meta.tags) ? meta.tags : String(meta.tags || '').split(/[,，]/)), ...tags]),
       created: meta.created || fs.statSync(f).birthtime.toISOString(),
       updated: nowIso(), source: meta.source || f,
     }) + body.trim() + '\n';
+    const hits = scanSecrets(doc);
+    if (hits.length) {
+      if (!has('force')) { skipped++; problems.push(`${path.basename(f)}: 含${hits.join('、')}，未导入`); continue; }
+      console.error(`警告: ${path.basename(f)} 已用 --force 跳过敏感检查（${hits.join('、')}）`);
+    }
+    if (dry) { ok++; continue; }
+    const dest = uniquePath(path.join(NOTES, 'imported', `${slugify(path.basename(f, path.extname(f)))}-${id}.md`));
+    ensureDir(path.dirname(dest));
     fs.writeFileSync(dest, doc, 'utf8');
+    existing.set(id, { id, path: path.relative(KB_ROOT, dest).replace(/\\/g, '/') });
     ok++;
   }
   if (!dry) reindex({ quiet: true });
-  console.log(`${dry ? '[试运行] ' : ''}导入 ${ok} 个，跳过 ${skipped} 个${dry ? '（未写盘）' : ''}`);
+  console.log(`${dry ? '[试运行] ' : ''}导入 ${ok} 个，跳过 ${skipped} 个${dup ? `，已存在 ${dup} 个` : ''}${dry ? '（未写盘）' : ''}`);
   for (const p of problems.slice(0, 20)) console.log('  - ' + p);
   if (problems.length > 20) console.log(`  …另有 ${problems.length - 20} 条`);
 }

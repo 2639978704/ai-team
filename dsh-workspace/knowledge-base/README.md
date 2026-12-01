@@ -36,13 +36,15 @@ node kb.mjs verify                                   # 四条验收标准实跑�
 | `import <目录\|文件> [--tags a,b] [--dry-run]` | 批量收编已有 md/txt（不改原件，复制进 `notes/imported/`） |
 | `remove <id\|路径> [--yes]` | 移到回收站 `trash/`（**不删除**，可 restore 还原；不加 `--yes` 只预览） |
 | `trash` | 列出回收站里的笔记 |
-| `restore <文件名\|id>` | 从回收站还原回 `notes/<年月>/` |
+| `restore <文件名\|id>` | 从回收站**原位**还原（`remove` 时记下的原相对路径；无记录才退到 `notes/<年月>/`） |
 | `reindex` | 从 Markdown 重建索引（删库也不丢数据） |
-| `export [--out DIR]` | 全量导出：Markdown + `notes.jsonl` + `manifest.json` + `tags.tsv` + `tar.gz` |
+| `export [--out DIR] [--no-assets] [--json]` | 全量导出：Markdown + `notes.jsonl` + `manifest.json` + `tags.tsv` + `assets/` + `tar.gz` |
 | `backup [--keep N]` | 打包备份，默认保留 14 个 |
 | `doctor` | 索引与文件一致性自检（不一致时退出码 2） |
 | `stats` | 篇数、字符数、索引大小、备份数 |
 | `verify` | 四条验收标准自动自测（用临时数据，测完清理） |
+
+回归测试：`node tools/regress.mjs [--keep] [--kb <另一份 kb.mjs>]` —— 8 条用例覆盖重复收编/还原路径、导出 staging 与 `tags.tsv`、敏感检查全字段、四个备份入口，全部在隔离临时库里真跑。`--keep` 保留现场，`--kb` 可指向别的副本做对照。
 
 ## 日常用法
 
@@ -59,8 +61,10 @@ node kb.mjs import E:\某个文档目录 --tags "imported,tech"
 
 - **正文是唯一事实来源**：`.kb\index.db` 随时可删，`node kb.mjs reindex` 全量重建（已实测）。
 - **中文检索**：FTS5 的 `unicode61` 不切中文，故用 `trigram`；trigram 要求 ≥3 字符，短词在 `search` 里自动退化为 `LIKE`。
-- **敏感信息闸门**：`add`/`import` 命中私钥、`sk-`、`ghp_`、`AKIA`、身份证、手机号、邮箱、明文密码即拒绝（`--force` 可覆盖，会留痕）。凭据只记「存放处」。
-- **每日自动备份**：每次 `add` 前若当天没备份就先打一包到 `backups\`，保留最近 14 个。
+- **敏感信息闸门**：`add`/`import` 命中私钥、`sk-`、`ghp_`、`AKIA`、身份证、手机号、邮箱、明文密码即拒绝（`--force` 可覆盖，会留痕）。凭据只记「存放处」。检查扫的是**整份落盘文档**（frontmatter 的 title/tags/source 也在内），不只扫正文。
+- **不覆盖已有数据**：`import` 按 id 查重，同源再导跳过；`add`/`remove`/`restore` 目标重名时退到 `-2`、`-3`，绝不静默盖掉。
+- **每日自动备份**：`add`/`import`/`remove`/`restore` 四个会改库的入口，写盘前若当天没备份就先打一包到 `backups\`，保留最近 14 个。
+- **导出只打本轮清单**：`export` 先在独立 staging 生成、核对归档条目数与 manifest 一致后才落到 `--out`，复用目录不会把上一轮残留打进新包。
 - **零常驻进程**：不是服务，不占后台；要更勤的备份节奏需装计划任务（系统改动，先报 ZHOU）。
 - **不直接删数据**：`remove` 只把文件挪进 `trash/`，`restore` 能挪回来；物理删除永远由人自己动手。误 `import` 进来的一批资料可以逐篇 `remove` 清掉，不碰原件。
 
