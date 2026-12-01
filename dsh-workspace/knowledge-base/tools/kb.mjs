@@ -319,27 +319,74 @@ function cmdList() {
   for (const r of rows) console.log(`${r.updated.slice(0, 10)}  ${r.title}  [${r.id}]`);
 }
 
-// ---- 极简 tar 打包（ustar，无依赖），用于备份与导出
+// ---- 极简 tar 打包（ustar + PAX，无依赖），用于备份与导出
+//
+// 2026-12-01 修：原先直接把 UTF-8 文件名写进 ustar 的 name 字段，有两个毛病。
+//   1) name 字段是 100 **字节**，原先用 String.slice(0,100) 按字符截，中文一多就写坏头。
+//   2) ustar 不声明字符集，Windows 自带 bsdtar 按本地代码页(GBK)解释，
+//      实测解包中文名变乱码、其中一个文件直接 "Invalid empty pathname" 解不出来。
+// 现在：非 ASCII 或超长的名字加一个 PAX 扩展头（typeflag 'x'），显式声明 UTF-8；
+// 名字一律按字节截断且退到字符边界。
+function truncateBytes(buf, max) {
+  if (buf.length <= max) return buf;
+  let end = max;
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) end--; // 退到 UTF-8 字符边界
+  return buf.subarray(0, end);
+}
+
+// PAX 记录格式：'<总长> <key>=<value>\n'，总长含自身位数。
+function paxRecords(pairs) {
+  const out = [];
+  for (const [key, value] of Object.entries(pairs)) {
+    const body = ` ${key}=${value}\n`;
+    const bodyLen = Buffer.byteLength(body);
+    let digits = 1;
+    for (;;) {
+      const total = digits + bodyLen;
+      const need = String(total).length;
+      if (need === digits) { out.push(`${total}${body}`); break; }
+      digits = need;
+    }
+  }
+  return Buffer.from(out.join(''), 'utf8');
+}
+
+function tarHeader({ name, size, typeflag = '0', mtime }) {
+  const header = Buffer.alloc(512, 0);
+  truncateBytes(Buffer.from(name, 'utf8'), 100).copy(header, 0);
+  header.write('0000644\0', 100);
+  header.write('0000000\0', 108);
+  header.write('0000000\0', 116);
+  header.write(size.toString(8).padStart(11, '0') + '\0', 124);
+  header.write(mtime.toString(8).padStart(11, '0') + '\0', 136);
+  header.write('        ', 148);
+  header.write(typeflag, 156);
+  header.write('ustar\0', 257);
+  header.write('00', 263);
+  let sum = 0; for (const b of header) sum += b;
+  header.write(sum.toString(8).padStart(6, '0') + '\0 ', 148);
+  return header;
+}
+
+const padTo = (n) => (512 - (n % 512)) % 512;
+
 function tarGz(files, outFile, base) {
   const chunks = [];
+  const mtime = Math.floor(Date.now() / 1000);
   for (const f of files) {
     const data = fs.readFileSync(f);
     const name = path.relative(base, f).replace(/\\/g, '/');
-    const header = Buffer.alloc(512, 0);
-    header.write(name.slice(0, 100), 0, 'utf8');
-    header.write('0000644\0', 100);
-    header.write('0000000\0', 108);
-    header.write('0000000\0', 116);
-    header.write(data.length.toString(8).padStart(11, '0') + '\0', 124);
-    header.write(Math.floor(Date.now() / 1000).toString(8).padStart(11, '0') + '\0', 136);
-    header.write('        ', 148);
-    header.write('0', 156);
-    header.write('ustar\0', 257);
-    header.write('00', 263);
-    let sum = 0; for (const b of header) sum += b;
-    header.write(sum.toString(8).padStart(6, '0') + '\0 ', 148);
-    chunks.push(header, data);
-    const pad = (512 - (data.length % 512)) % 512;
+    const bytes = Buffer.byteLength(name);
+    if (bytes > 100 || /[^\x20-\x7e]/.test(name)) {
+      // 扩展头：显式声明 UTF-8，解包端不再猜编码
+      const pax = paxRecords({ path: name });
+      const label = `PaxHeader/${name.replace(/[^\x20-\x7e]/g, '_')}`;
+      chunks.push(tarHeader({ name: label, size: pax.length, typeflag: 'x', mtime }), pax);
+      const p = padTo(pax.length);
+      if (p) chunks.push(Buffer.alloc(p, 0));
+    }
+    chunks.push(tarHeader({ name, size: data.length, mtime }), data);
+    const pad = padTo(data.length);
     if (pad) chunks.push(Buffer.alloc(pad, 0));
   }
   chunks.push(Buffer.alloc(1024, 0));

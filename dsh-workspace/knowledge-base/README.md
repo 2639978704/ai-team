@@ -63,9 +63,11 @@ node kb.mjs import E:\某个文档目录 --tags "imported,tech"
 ## 恢复
 
 ```powershell
-tar -xzf E:\DSH-Workspace\KnowledgeBase\backups\kb-20261130-233236.tar.gz -C E:\恢复目标
+tar -xzf E:\DSH-Workspace\KnowledgeBase\backups\kb-20261201-133256.tar.gz -C E:\恢复目标
 node kb.mjs reindex
 ```
+
+> 2026-12-01 修过一个真缺陷：旧版打包器把 UTF-8 文件名直接塞进 ustar `name` 字段，Windows 的 `bsdtar` 按 GBK 解，中文名乱码、甚至有文件解不出来。现在非 ASCII 名一律带 PAX 扩展头声明 UTF-8。**2026-12-01 之前生成的旧备份包仍有此问题**，需要的话用 `tar --format=pax` 或 7-Zip 手工解。详见 `SELFTEST.md`。
 
 ## 与 YU 记忆中枢的划界
 

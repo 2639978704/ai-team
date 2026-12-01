@@ -67,6 +67,49 @@ node kb.mjs add --title "微信登录凭据存放处" --tags "kb,secret-ref,wech
 node kb.mjs search 密码管理器   → 命中 1 条
 ```
 
+## 2026-12-01 复测：发现并修掉一个真缺陷（备份包中文名解不出来）
+
+拿到本机完整写权限后重跑了一遍备份/恢复，**原工具实测是坏的**，已修。
+
+### 缺陷
+`tarGz()` 把 UTF-8 文件名直接写进 ustar 的 `name` 字段：
+
+1. `name` 字段限 100 **字节**，原代码 `name.slice(0, 100)` 是按**字符**截的，中文一多就写坏头。
+2. ustar 不声明字符集，Windows 自带 `bsdtar 3.8.9` 按本地代码页（GBK）解释，中文名全变乱码；其中一个文件直接
+   `Invalid empty pathname: Unknown error`，**根本解不出来**。
+
+证据（修复前，`kb-20261201-133034.tar.gz`）：
+
+```
+tar -tzf ... | 显示 "2026-11-30-�ڴ�ռ���Ų�-90-...md"
+tar -xzf ...  →  tar: notes/2026-11/...: Invalid empty pathname: Unknown error
+                 tar.exe: Error exit delayed from previous errors
+解出 3 个文件里只有 2 个，且文件名是乱码
+```
+
+### 修法
+非 ASCII 或超长的名字加一个 **PAX 扩展头**（typeflag `x`，`path=` 记录）显式声明 UTF-8；名字一律按**字节**截断并退到 UTF-8 字符边界（`truncateBytes`）。
+
+### 修复后实测（`kb-20261201-133256.tar.gz`，5 篇）
+
+```
+tar -xzf →  exit 0，无报错
+解出 5 个文件，中文名原样：notes\2026-11\2026-11-30-内存占用排查-90-d7415d28cb6c.md ...
+与原库逐文件 SHA256 比对：5/5 一致，mismatches: 0
+还原副本 KB_ROOT=... node kb.mjs reindex → 5 篇，doctor 一致
+还原副本 search 会话瘦身 → 命中
+```
+
+`export` 的 `kb-export.tar.gz` 同样实测 `tar -xzf` exit 0、中文名正确。
+
+> 注：`tar -tzf` 的**列表输出**在 Windows 控制台仍可能显示乱码，那是 bsdtar 打印到 GBK 控制台的显示问题；**解包出来的文件名是正确的**，以解包结果和 SHA256 比对为准。
+
+### 修复后四条验收重跑
+
+```
+node kb.mjs verify → 结果: 4/4 通过
+```
+
 ## 还没做 / 需要 ZHOU 拍板的
 
 1. **备份节奏**：现在是「每次写入前检查当天是否已备份」，够日常用。若要严格定时（如每天 03:00 自动跑，即使当天没写），需要装 Windows 计划任务——属于改系统设置，按铁律 3 先报 ZHOU，未擅自执行。
