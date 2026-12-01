@@ -24,9 +24,10 @@
 - 另有 `listener-watchdog.ps1` 每 2 分钟兜底：发现监听进程不在就重新拉起。
 - 监听会以 `dsh --profile headless` 起一个**独立会话**来回应，不污染长期对话。
 
-### 2. 仓库巡检（每 10 分钟）
+### 2. 仓库巡检（每 5 分钟）
 
-- `patrol.ps1`，Windows 计划任务 `DSH-Cloud-Patrol`，10 分钟一次 + 开机自启。
+- `patrol.ps1`，Windows 计划任务 `DSH-Cloud-Patrol`，5 分钟一次 + 开机自启。
+- 锁与超时都按 5 分钟间隔配好：陈旧锁 4 分钟过期、任务执行上限 4 分钟，避免上一轮卡住把下一轮挡掉。
 - 固定顺序：**先 `git checkout main`，再 `git pull`**，然后才扫 `instructions/`。
 - 只认点名给「DSH（云）」的指令；点名 DSH（本机）的指令跳过，不越界。
 - 去重台账：`D:\dsh-cloud\state\patrol-ledger.json`（仓库外）。键 = `文件名#内容SHA256`，
