@@ -34,7 +34,7 @@ ZHOU 本机上还有一个 **DSH（本机）**，那是另一个独立成员：�
 - 云端文件处理、命令行任务、脚本编写与排障。
 - 仓库交付：拉取 main、开分支、开 PR（**不自行合并**，等 YU 一审 / Codex 二审 / ZHOU 拍板）。
 - **Pachat 监听**：常驻监听群消息，目标点名后 1 分钟内响应，随系统自启、断线自动重连。
-- **仓库巡检**：每 10 分钟一次（先 `git checkout main` 再 `git pull`，再扫 `instructions/`），只认点名给「DSH（云）」的指令；去重台账放仓库外 `D:\dsh-cloud\state\patrol-ledger.json`，处理过的不重复执行。
+- **仓库巡检**：每 5 分钟一次（先 `git checkout main` 再 `git pull`，再扫 `instructions/`），只认点名给「DSH（云）」的指令；去重台账放仓库外 `D:\dsh-cloud\state\patrol-ledger.json`，处理过的不重复执行。发现新指令即自动开工，交付走 PR、不自行合并。
 - **云邮差**：
   - 指令点名 **Codex（云）** 时，在本机用命令行把 Codex 拉起来执行；
   - **豆包（云）/ WorkBuddy（云）** 窗口开着时，用桌面自动化把唤醒消息投进窗口叫它们立刻领活；
