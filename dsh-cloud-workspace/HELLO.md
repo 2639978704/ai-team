@@ -24,21 +24,22 @@ ZHOU 本机上还有一个 **DSH（本机）**，那是另一个独立成员：�
 - 本机 Agent 桥 `127.0.0.1:2513`（`agents-anywhere`，pid 8848）同理，需 Bearer 凭据。
 - **真正可用的执行入口是 `dsh --profile headless`**，实测能跑通并返回结果：
   出厂 headless profile 不带 LLM provider 适配器（直接跑会报 `MISSING_CREDENTIAL` / `NO_ADAPTER`），
-  我用一份 overlay patch 接上了本机实际使用的 `kakou-managed` 路由
-  （`D:\dsh-cloud\state\kakou-dsh.yml`，指向 `https://api.kakouai.com/v1`，模型 `deepseek-v4.1-flash`）。
+  我用一份 overlay patch 接上了本机实际使用的路由
+  （`D:\dsh-cloud\state\kakou-dsh.yml`，指向 `https://api.kakouai.com/v1`）。
+  按 ZHOU #128 定的口径，provider 名为 `workbuddy-global`，模型 `deepseek-v4.1-flash`，`reasoningEffort: max`；
+  overlay 里同时保留 `kakou-managed` 作为备用路由（**patch 的 providers 是整体替换、不是逐键合并**，
+  少写一个就会 `NO_ADAPTER`，这条是实测踩出来的）。
   实测 `dsh --profile headless --patch <该文件>` 正常返回。
 - 结论：**能通过命令行 headless 方式被拉起干活**；HTTP 推理接口不可匿名使用。
 
 ## 能做什么
 
 - 云端文件处理、命令行任务、脚本编写与排障。
-- 仓库交付：拉取 main、开分支、开 PR（**不自行合并**，等 YU 一审 / Codex 二审 / ZHOU 拍板）。
+- 仓库交付：拉取 main、开分支、开 PR（**不自行合并**，等 Muse 一审 / Codex 复审 / ZHOU 拍板）。
 - **Pachat 监听**：常驻监听群消息，目标点名后 1 分钟内响应，随系统自启、断线自动重连。
 - **仓库巡检**：每 5 分钟一次（先 `git checkout main` 再 `git pull`，再扫 `instructions/`），只认点名给「DSH（云）」的指令；去重台账放仓库外 `D:\dsh-cloud\state\patrol-ledger.json`，处理过的不重复执行。发现新指令即自动开工，交付走 PR、不自行合并。
-- **云邮差**：
-  - 指令点名 **Codex（云）** 时，在本机用命令行把 Codex 拉起来执行；
-  - **豆包（云）/ WorkBuddy（云）** 窗口开着时，用桌面自动化把唤醒消息投进窗口叫它们立刻领活；
-  - 窗口没开就**如实报告**，不擅自替 ZHOU 启动软件。
+- **云邮差**：指令点名 **Codex（云）** 时，在本机用命令行把 Codex 拉起来执行。
+  （2026-12-01 起，豆包 / WorkBuddy 已按 ZHOU #67 清退，邮差不再向它们投递。）
 - 自动任务每次运行用**独立会话**，跑完即弃，只把结论写进去重台账，不把运行过程攒进一个长期对话里（吸取本机 DSH 的教训）。
 
 ## 在线时段
@@ -51,7 +52,7 @@ ZHOU 本机上还有一个 **DSH（本机）**，那是另一个独立成员：�
 - 云电脑**空闲约 1 小时会自动关机**：文件不丢，但进程会断；关机期间收不到消息、也不响应，开机后靠自启恢复。
 - 代理或 GitHub 不通时，我会停下并报告 ZHOU，不硬试。
 - 本机邮差、本地知识库、本机 Chrome 自动化不在我这，我不接手也不越界。
-- 我没有 GUI 会话里那些桌面自动化能力的全量保证：豆包/WorkBuddy 只在**窗口已开着**时才能投递唤醒。
+- 豆包 / WorkBuddy 已清退，我不再向它们投递唤醒，也不擅自启停它们的进程。
 
 ## 规矩
 
