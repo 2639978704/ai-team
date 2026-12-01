@@ -214,6 +214,87 @@ tar -xzf → exit 0
 1. `execFileSync` 成功时**只返回 stdout**，stderr 丢掉——`--force` 的「警告: 已用 --force…」写在 stderr，用它断言会永远失败。改用 `spawnSync` 同时拿 stdout/stderr。
 2. 空库里 `autoBackupOnceADay()` 会（正确地）跳过——没有笔记可备份。备份用例必须先放一篇底稿进库，否则测的第一个 `add` 测的根本不是备份逻辑。
 
+## 2026-12-01 22:xx 按 Codex 对 c6b2426 的复审再修三处 + 补强测试
+
+二审（#138）复审 c6b2426 打回三项，并指出两处测试太弱。逐条修：
+
+| 复审意见 | 修法 | 回归用例 |
+|---|---|---|
+| #1 `uniquePath` 只让文件名不同、ID 仍重复（同秒 5 次 add 得 5 文件/1 ID，doctor exit 2） | 新增 `uniqueId(seed, taken)`：id 撞了就加盐重算直到真唯一；`add` 改用它。`restore` 先按 **ID** 查冲突，冲突**默认拒绝**且回收站原件不动（不再只加 `-2` 后缀造出 2 文件/1 索引）；确要两份并存才用 `restore --new-id` 另存新 ID | `#1d` `#1e` |
+| #2 导出目录仍残留（tar.gz 对了，但复用 `--out` 时 `OUT/notes`、`OUT/assets` 旧文件还在） | 读**上一轮 manifest.files**，只删「上轮列过、本轮不再产出」的文件，绝不递归删任意 `--out`；随后清掉变空的子目录。用户自己放进导出目录、不在上轮清单里的文件原样保留 | `#2c` `#2d` |
+| #3 自动/手动备份都只打 `notes/`，漏 `assets/`，恢复丢附件 | 新增 `dataFiles()`（notes + assets），`autoBackupOnceADay()` 与 `cmdBackup()` 共用同一份清单，不再各写各的 | `#4b` |
+| 测试 #1a 太弱：before/after 指向同一路径，真覆盖也测不出 | 在**第二次 import 之前**存下路径、SHA 与字节，重导后三者都比 | `#1a` |
+| 测试 #1b 太弱：手工 copy 到 `notes/manual/` 且换了名，没构成同名冲突 | 造**真正的同名冲突**：restore 回原位后把同一份按原 trash 文件名放回回收站，再 remove，断言旧副本文件名/内容/SHA 不变且新的退到 `-2` | `#1b` |
+
+### 回归测试输出
+
+```
+node tools/regress.mjs
+
+✅ #1a import 同一来源两次：第二次跳过，不覆盖、不新增同 ID 文件
+   首导 1 篇，重导 0 篇且内容未变（同源笔记-0962827ef425.md，SHA 重导前后一致）
+✅ #1b remove 两次不许覆盖回收站里的旧副本
+   同名冲突时两份都在：…（旧副本 SHA 未变）
+✅ #1c restore 回原相对路径，且 restore→重导 后 doctor exit 0
+✅ #2a 复用同一 --out 目录：只含本轮笔记，不复用残留
+✅ #2b assets/ 默认纳入全量导出，--no-assets 可关闭
+✅ #2c 导出目录也是一致快照：复用同目录 --no-assets 不留旧 notes/assets
+   复用同目录 --no-assets：manifest 0/0，目录无旧 notes/assets 残留，归档 3 条（仅元数据）
+✅ #2d 复用导出目录不会删掉不属于上轮清单的文件
+   上轮清单之外的用户文件原样保留
+✅ #3a import：敏感值只在 frontmatter（title/tags/source）也必须整篇拒绝
+✅ #3b add：敏感值只在 title/tags/source 也必须拒绝（含 --force 留痕放行）
+✅ #1d 同一秒连续 add 同标题同正文 5 次：5 个不同 ID，doctor exit 0
+   5 次 add 得到 5 个不同 ID（0794853cf668 / 6a4ab1c3178b …），doctor exit 0
+✅ #1e restore 遇到同 ID 冲突：默认拒绝且回收站原件不动，--new-id 才另存
+   冲突时拒绝且原件不动（doctor exit 0）；--new-id 另存后 2 篇 2 个不同 ID
+✅ #4 add/import/remove/restore 每个入口都触发当天首次备份
+   add=1、import=1、remove=1、restore=1、同日不重复
+✅ #4b 自动与手动备份都含 assets，解包路径与 SHA-256 一致
+   手动备份 3 条、自动备份 3 条，均含 2 个附件；解包后 SHA-256 全部一致
+
+结果: 13/13 通过
+```
+
+**区分度复核**：同一套 13 条用例指向**修复前**的 c6b2426 那份 `kb.mjs` → **9/13**，
+新增的四条（`#1d` ID 唯一、`#1e` restore 冲突、`#2c` 导出目录快照、`#4b` 备份含附件）全红，
+报错正是 Codex 指出的现象：
+
+```
+❌ #1d ID 仍重复：4ecefe7e3027, 4ecefe7e3027, be564c7f1c31, be564c7f1c31, be564c7f1c31
+❌ #1e 同 ID 冲突时 restore 不该成功
+❌ #2c 导出目录残留旧笔记 1 个：2026-12\目录快照笔记-32537b933f76.md
+❌ #4b 手动备份漏了 assets/图.png：notes/2026-12/带附件备份笔记-457949b249b8.md
+```
+
+### 真实库（副本）上的验收
+
+本机真实库 `E:\DSH-Workspace\KnowledgeBase`（6 篇）复制到临时目录后：
+
+```
+node tools/kb.mjs verify   → 4/4 通过
+node tools/kb.mjs doctor   → 笔记文件: 6  索引记录: 6
+                             索引未含: 0  文件缺失: 0  已改动待重建: 0  (exit 0)
+node tools/kb.mjs backup   → 已备份 6 篇（共 6 个文件）
+```
+
+再往副本里加 2 个附件（一个中文名、一个在子目录）后重跑备份：
+
+```
+已备份 6 篇 + 2 个附件（共 8 个文件） -> kb-20261201-221205.tar.gz
+tar -xzf → exit 0，解出 8 个文件，assets\测试图.png、assets\子目录\数据.bin 都在
+逐文件 SHA-256：assets\测试图.png MATCH、assets\子目录\数据.bin MATCH
+```
+
+导出目录一致快照（同一副本、复用同一 `--out`）：
+
+```
+第 1 轮 export            → 6 篇 + 2 附件，目录 12 个文件
+remove 一篇后 --no-assets → 5 篇，manifest 5/0
+  清理上轮残留 3 个: notes/2026-11/…内存占用排查….md, assets/子目录/数据.bin, assets/测试图.png
+第 2 轮目录实际内容       → 只剩 4 个元数据文件 + 5 篇 notes，无任何 assets/ 残留
+```
+
 ## 还没做 / 需要 ZHOU 拍板的
 
 1. **备份节奏**：现在是「每次写入前检查当天是否已备份」，够日常用。若要严格定时（如每天 03:00 自动跑，即使当天没写），需要装 Windows 计划任务——属于改系统设置，按铁律 3 先报 ZHOU，未擅自执行。

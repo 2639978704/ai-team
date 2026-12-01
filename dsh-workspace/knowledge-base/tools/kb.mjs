@@ -153,6 +153,24 @@ function notesById() {
   return m;
 }
 
+// 生成一个**库里当前不存在**的 id。
+// 二审 #1（c6b2426）指出：旧版 id = sha1(title + 秒级时间戳 + body)，同一秒连续 add
+// 同标题同正文必然撞同一个 id，uniquePath 只让文件名变成 -2/-3，id 还是重复的，
+// 结果是 5 个文件、1 个索引，doctor exit 2。这里撞了就加盐重算，直到 id 真唯一。
+function uniqueId(seed, taken = notesById()) {
+  let id = crypto.createHash('sha1').update(seed).digest('hex').slice(0, 12);
+  for (let n = 1; taken.has(id); n++) {
+    id = crypto.createHash('sha1').update(`${seed}#${n}`).digest('hex').slice(0, 12);
+  }
+  return id;
+}
+
+// 完整数据清单：笔记 + 附件。备份/恢复必须用它，否则恢复会丢正文引用的附件
+// （二审 #3 实测：assets/ 有文件时 backup 只打了 notes/）。
+function dataFiles() {
+  return [...walk(NOTES), ...walkAll(ASSETS)];
+}
+
 function copyTree(from, to) {
   ensureDir(to);
   for (const e of fs.readdirSync(from, { withFileTypes: true })) {
@@ -267,7 +285,8 @@ function cmdAdd() {
   if (!title) die('缺少 --title');
 
   const t = nowIso();
-  const id = crypto.createHash('sha1').update(title + t + body).digest('hex').slice(0, 12);
+  // id 必须真唯一：同秒同标题同正文重复 add 也不能撞（见 uniqueId 注释）
+  const id = uniqueId(title + t + body);
   const dir = path.join(NOTES, t.slice(0, 7));
   ensureDir(dir);
   const filename = `${slugify(title)}-${id}.md`;
@@ -456,11 +475,35 @@ function cmdRestore() {
     const month = m ? m[1] : new Date().toISOString().slice(0, 7);
     rel = path.posix.join('notes', month, name.replace(/^[0-9a-f]{12}-/, ''));
   }
-  // 禁止覆盖：原位已有文件时另存为 -2 后缀，绝不盖掉现有数据
+
+  // 二审 #1：还原前先按 **ID** 查冲突，不能只看文件名。
+  // 库里已经有同 ID 的另一份时，光把文件名加成 -2 会造出「2 个文件、1 个索引」，
+  // doctor exit 2。这里默认拒绝，回收站里的原件保持不动，交给人来决定；
+  // 明确要两份并存才用 --new-id（给还原出来的那份换一个新 ID）。
+  const trashFile = path.join(TRASH, name);
+  const trashRec = noteRecord(trashFile);
+  const clash = [...notesById().values()].filter(r => r.id === trashRec.id);
+  if (clash.length && !has('new-id')) {
+    console.log(`库里已有同 ID 的笔记，还原会造成重复 ID：`);
+    for (const c of clash) console.log(`  [${c.id}] ${c.title}  ${c.path}`);
+    die(`拒绝还原（回收站原件未动）：${name}\n` +
+        `同 ID 已存在。确认要两份并存的话，用 restore ${name} --new-id 另存一个新 ID。`);
+  }
+
+  // 文件名层面仍不覆盖：原位已有别的文件时另存为 -2 后缀
   const dest = uniquePath(path.join(KB_ROOT, ...rel.split('/')));
   autoBackupOnceADay();
   ensureDir(path.dirname(dest));
-  fs.renameSync(path.join(TRASH, name), dest);
+  if (clash.length) {
+    // --new-id：换掉正文里的 id 字段，让这份成为独立的一篇
+    const newId = uniqueId(trashRec.id + ':' + name + ':' + Date.now());
+    const doc = fs.readFileSync(trashFile, 'utf8').replace(/^id:\s*\S+\s*$/m, `id: ${newId}`);
+    fs.writeFileSync(dest, doc, 'utf8');
+    fs.rmSync(trashFile, { force: true });
+    console.log(`注意: 已用 --new-id 另存为新 ID [${newId}]（原 ID ${trashRec.id} 已存在）`);
+  } else {
+    fs.renameSync(trashFile, dest);
+  }
   delete map[name];
   writeTrashMap(map);
   reindex({ quiet: true });
@@ -554,12 +597,14 @@ function stamp() {
 //
 // 二审 #4：旧版只有 add 调它，import/remove/restore 改了库却没备份。现在所有会改动
 // notes/ 的入口（add、import、remove、restore）写盘前统一调用本函数。
+// 二审 #3：旧版只打包 notes/，assets/ 整个漏掉，恢复后正文引用的附件就没了。
+// 现在自动和手动备份共用 dataFiles()（notes + assets），两处不会再各写各的。
 function autoBackupOnceADay() {
   ensureDir(BACKUPS);
   const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
   const hasToday = fs.readdirSync(BACKUPS).some(f => f.startsWith(`kb-${today}-`));
   if (hasToday) return null;
-  const files = walk(NOTES);
+  const files = dataFiles();
   if (!files.length) return null;
   const out = path.join(BACKUPS, `kb-${stamp()}.tar.gz`);
   const r = tarGz(files, out, KB_ROOT);
@@ -613,13 +658,42 @@ function cmdExport() {
       die(`归档条目 ${entries} 与清单 ${listed.length} 不一致，导出中止`);
     }
     fs.mkdirSync(outDir, { recursive: true });
+    // 8) 目录交付也要是一致快照（二审 #2：tar.gz 修好了，但复用同一 --out 时
+    //    OUT/notes、OUT/assets 里上一轮的旧文件还留着，和 manifest 对不上）。
+    //    做法：只删「上一轮 manifest 清单里列过、本轮不再产出」的文件——绝不递归
+    //    删除任意 --out 里的东西（那目录可能是用户自己的，里面还有别的东西）。
+    const prevManifestPath = path.join(outDir, 'manifest.json');
+    let stale = [];
+    if (fs.existsSync(prevManifestPath)) {
+      let prev = null;
+      try { prev = JSON.parse(fs.readFileSync(prevManifestPath, 'utf8')); } catch { /* 坏的当没有 */ }
+      if (prev && Array.isArray(prev.files)) {
+        const keep = new Set([...listed, 'kb-export.tar.gz']);
+        stale = prev.files.filter(rel => !keep.has(rel));
+      }
+    }
+    for (const rel of stale) {
+      const p = path.join(outDir, ...rel.split('/'));
+      // 二次保险：只动 outDir 里面、且确实是上一轮清单列过的路径
+      if (p.startsWith(outDir + path.sep) && fs.existsSync(p) && fs.statSync(p).isFile()) {
+        fs.rmSync(p, { force: true });
+      }
+    }
+    // 清掉因此变空的目录（同样只限 outDir 之内，且不删 outDir 本身）
+    for (const rel of stale) {
+      let d = path.dirname(path.join(outDir, ...rel.split('/')));
+      while (d.startsWith(outDir + path.sep) && fs.existsSync(d) && fs.readdirSync(d).length === 0) {
+        fs.rmdirSync(d);
+        d = path.dirname(d);
+      }
+    }
     for (const rel of [...listed, 'kb-export.tar.gz']) {
       const s = path.join(staging, ...rel.split('/'));
       const d = path.join(outDir, ...rel.split('/'));
       ensureDir(path.dirname(d));
       fs.copyFileSync(s, d);
     }
-    console.log(`已全量导出 ${records.length} 篇${assetFiles.length ? ` + ${assetFiles.length} 个附件` : '（不含附件）'} -> ${outDir}\n归档: ${path.join(outDir, 'kb-export.tar.gz')} (${fs.statSync(path.join(outDir, 'kb-export.tar.gz')).size} 字节，${entries} 条)`);
+    console.log(`已全量导出 ${records.length} 篇${assetFiles.length ? ` + ${assetFiles.length} 个附件` : '（不含附件）'} -> ${outDir}\n归档: ${path.join(outDir, 'kb-export.tar.gz')} (${fs.statSync(path.join(outDir, 'kb-export.tar.gz')).size} 字节，${entries} 条)${stale.length ? `\n清理上轮残留 ${stale.length} 个: ${stale.join(', ')}` : ''}`);
     if (has('json')) console.log(JSON.stringify(manifest, null, 2));
   } finally {
     fs.rmSync(staging, { recursive: true, force: true });
@@ -644,14 +718,15 @@ function countTarEntries(file) {
 function cmdBackup() {
   const keep = Number(opt('keep', 14));
   ensureDir(BACKUPS);
-  const files = walk(NOTES);
+  const files = dataFiles();   // notes + assets，和自动备份同一份清单
   if (!files.length) return console.log('没有可备份的笔记');
   const out = path.join(BACKUPS, `kb-${stamp()}.tar.gz`);
   const r = tarGz(files, out, KB_ROOT);
   const all = fs.readdirSync(BACKUPS).filter(f => /^kb-\d{8}-\d{6}\.tar\.gz$/.test(f)).sort();
   const drop = all.slice(0, Math.max(0, all.length - keep));
   for (const f of drop) fs.rmSync(path.join(BACKUPS, f));
-  console.log(`已备份 ${r.entries} 篇 -> ${out} (${r.bytes} 字节)${drop.length ? `，清理旧备份 ${drop.length} 个` : ''}`);
+  const nNotes = walk(NOTES).length, nAssets = files.length - nNotes;
+  console.log(`已备份 ${nNotes} 篇${nAssets ? ` + ${nAssets} 个附件` : ''}（共 ${r.entries} 个文件）-> ${out} (${r.bytes} 字节)${drop.length ? `，清理旧备份 ${drop.length} 个` : ''}`);
 }
 
 function cmdDoctor() {

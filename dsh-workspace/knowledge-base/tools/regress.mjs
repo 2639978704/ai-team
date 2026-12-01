@@ -117,13 +117,20 @@ test('#1a import 同一来源两次：第二次跳过，不覆盖、不新增同
   makeSrc(src, '同源笔记.md', '正文：重复收编测试，唯一词 重复收编标记。');
   const out1 = kb(root, ['import', src]);
   const before = noteFiles(root);
+  if (before.length !== 1) throw new Error(`首导应 1 篇，实际 ${before.length}`);
+  // 二审 #138 指出：旧版 before/after 都指向同一路径，真发生覆盖时 sha 必然相等，
+  // 断言抓不到。这里在**第二次 import 之前**就把首份内容与 SHA 存下来。
+  const beforePath = before[0];
+  const beforeSha = sha(beforePath);
+  const beforeBytes = fs.readFileSync(beforePath);
   const out2 = kb(root, ['import', src]);
   const after = noteFiles(root);
-  if (before.length !== 1) throw new Error(`首导应 1 篇，实际 ${before.length}`);
   if (after.length !== 1) throw new Error(`重导后应仍 1 篇，实际 ${after.length}（发生了覆盖或重复）`);
   if (!/已存在 1 个/.test(out2)) throw new Error(`第二次导入未报告已存在：${out2.trim()}`);
-  if (sha(before[0]) !== sha(after[0])) throw new Error('重导后文件内容被改写');
-  return `首导 1 篇，重导 0 篇且内容未变（${path.basename(after[0])}）`;
+  if (after[0] !== beforePath) throw new Error(`重导后路径变了：${after[0]} != ${beforePath}`);
+  if (sha(after[0]) !== beforeSha) throw new Error('重导后文件内容被改写');
+  if (!fs.readFileSync(after[0]).equals(beforeBytes)) throw new Error('重导后文件字节不一致');
+  return `首导 1 篇，重导 0 篇且内容未变（${path.basename(after[0])}，SHA 重导前后一致）`;
 });
 
 test('#1b remove 两次不许覆盖回收站里的旧副本', () => {
@@ -133,17 +140,33 @@ test('#1b remove 两次不许覆盖回收站里的旧副本', () => {
   const trashDir = path.join(root, 'trash');
   const first = fs.readdirSync(trashDir).filter(f => f.endsWith('.md'));
   if (first.length !== 1) throw new Error(`第一次 remove 后回收站应 1 个，实际 ${first.length}`);
-  const firstSha = sha(path.join(trashDir, first[0]));
-  // 手工把同一篇放回 notes/（模拟「还原后又误删一次」），再删一次
-  const manual = path.join(root, 'notes', 'manual', '回收站覆盖测试.md');
-  fs.mkdirSync(path.dirname(manual), { recursive: true });
-  fs.copyFileSync(path.join(trashDir, first[0]), manual);
-  kb(root, ['reindex']);
-  kb(root, ['remove', '回收站覆盖测试', '--yes']);
-  const all = fs.readdirSync(trashDir).filter(f => f.endsWith('.md'));
-  if (all.length !== 2) throw new Error(`trash 应有 2 个副本，实际 ${all.length}（旧副本被覆盖）`);
-  if (sha(path.join(trashDir, first[0])) !== firstSha) throw new Error('第一份回收站副本内容被改写');
-  return `trash 里两份都在：${all.sort().join(' / ')}`;
+  const trashName = first[0];
+  const firstSha = sha(path.join(trashDir, trashName));
+  const firstBytes = fs.readFileSync(path.join(trashDir, trashName));
+
+  // 二审 #138 指出旧版测不出冲突：它把文件复制到 notes/manual/ 且换了名字，
+  // 第二次 remove 生成的 trash 文件名和第一次根本不同，压根没有同名冲突。
+  // 这里造**真正的同名冲突**：restore 回原位，再把同一份按原 trash 文件名放回回收站
+  // （模拟回收站里已存在一份旧副本，例如旧版本 kb 是复制而不是移动留下的），
+  // 然后第二次 remove —— 它想用的正是这个已被占用的名字。
+  kb(root, ['restore', '回收站覆盖测试']);
+  if (fs.readdirSync(trashDir).filter(f => f.endsWith('.md')).length !== 0) {
+    throw new Error('restore 后回收站应为空');
+  }
+  fs.copyFileSync(path.join(root, 'notes', '2026-12', '回收站覆盖测试-' + /([0-9a-f]{12})/.exec(trashName)[1] + '.md'),
+    path.join(trashDir, trashName));
+
+  const out = kb(root, ['remove', '回收站覆盖测试', '--yes']);
+  const all = fs.readdirSync(trashDir).filter(f => f.endsWith('.md')).sort();
+  if (all.length !== 2) throw new Error(`trash 应有 2 个副本，实际 ${all.length}（旧副本被覆盖）：${all.join(', ')}`);
+  // 占着那个名字的旧副本必须原样还在
+  if (!all.includes(trashName)) throw new Error(`旧副本文件名被改掉：${all.join(', ')}`);
+  if (sha(path.join(trashDir, trashName)) !== firstSha) throw new Error('旧副本内容被改写');
+  if (!fs.readFileSync(path.join(trashDir, trashName)).equals(firstBytes)) throw new Error('旧副本字节不一致');
+  // 第二次 remove 应该退到 -2 后缀
+  const second = all.find(f => f !== trashName);
+  if (!/-2\.md$/.test(second)) throw new Error(`第二次 remove 未退到 -2 后缀：${second}`);
+  return `同名冲突时两份都在：${all.join(' / ')}（旧副本 SHA 未变）`;
 });
 
 test('#1c restore 回原相对路径，且 restore→重导 后 doctor exit 0', () => {
@@ -213,6 +236,53 @@ test('#2b assets/ 默认纳入全量导出，--no-assets 可关闭', () => {
 });
 
 // ---------------------------------------------------------------- #3 敏感检查覆盖全部落盘字段
+test('#2c 导出目录也是一致快照：复用同目录 --no-assets 不留旧 notes/assets', () => {
+  const root = freshRoot('expdir');
+  kb(root, ['add', '--title', '目录快照笔记', '--tags', 'snap', '--text', '正文 目录快照唯一词。']);
+  const asset = path.join(root, 'assets', 'pic.png');
+  fs.mkdirSync(path.dirname(asset), { recursive: true });
+  fs.writeFileSync(asset, Buffer.from([0x89, 0x50, 0x4e, 0x47, 9, 9, 9]));
+  const out = path.join(root, '_export');
+  kb(root, ['export', '--out', out]);
+  // 目录里确实有笔记 + 附件
+  const notesDir1 = path.join(out, 'notes'), assetsDir1 = path.join(out, 'assets');
+  if (!fs.existsSync(assetsDir1)) throw new Error('首轮导出目录缺 assets/');
+  const firstNote = fs.readdirSync(notesDir1, { recursive: true }).filter(f => String(f).endsWith('.md'));
+  if (firstNote.length !== 1) throw new Error(`首轮 notes 应 1 篇，实际 ${firstNote.length}`);
+  // remove 笔记后复用同一目录 + --no-assets 再导
+  kb(root, ['remove', '目录快照笔记', '--yes']);
+  kb(root, ['export', '--out', out, '--no-assets']);
+  const m = JSON.parse(fs.readFileSync(path.join(out, 'manifest.json'), 'utf8'));
+  if (m.notes !== 0 || m.assets !== 0) throw new Error(`manifest 应 0/0，实际 ${m.notes}/${m.assets}`);
+  // 关键：目录里不许残留上一轮的 notes/assets 文件
+  const leftNotes = fs.existsSync(notesDir1)
+    ? fs.readdirSync(notesDir1, { recursive: true }).filter(f => String(f).endsWith('.md')) : [];
+  const leftAssets = fs.existsSync(assetsDir1)
+    ? fs.readdirSync(assetsDir1, { recursive: true }).filter(f => fs.statSync(path.join(assetsDir1, String(f))).isFile()) : [];
+  if (leftNotes.length) throw new Error(`导出目录残留旧笔记 ${leftNotes.length} 个：${leftNotes.join(', ')}`);
+  if (leftAssets.length) throw new Error(`导出目录残留旧附件 ${leftAssets.length} 个：${leftAssets.join(', ')}`);
+  // 解包结果也要一致
+  const entries = tarEntries(path.join(out, 'kb-export.tar.gz'));
+  const leaked = entries.filter(e => e.startsWith('notes/') || e.startsWith('assets/'));
+  if (leaked.length) throw new Error(`归档里还有数据文件：${leaked.join(', ')}`);
+  return `复用同目录 --no-assets：manifest 0/0，目录无旧 notes/assets 残留，归档 ${entries.length} 条（仅元数据）`;
+});
+
+test('#2d 复用导出目录不会删掉不属于上轮清单的文件', () => {
+  const root = freshRoot('expkeep');
+  kb(root, ['add', '--title', '保留测试笔记', '--tags', 'keep', '--text', '正文 保留唯一词。']);
+  const out = path.join(root, '_export');
+  kb(root, ['export', '--out', out]);
+  // 用户在导出目录里自己放的文件，两轮导出都不该动它
+  const mine = path.join(out, '我自己的文件.txt');
+  fs.writeFileSync(mine, '不要删我', 'utf8');
+  kb(root, ['export', '--out', out]);
+  if (!fs.existsSync(mine)) throw new Error('导出把用户自己的文件删了');
+  if (fs.readFileSync(mine, 'utf8') !== '不要删我') throw new Error('用户文件内容被改');
+  return '上轮清单之外的用户文件原样保留';
+});
+
+// ---------------------------------------------------------------- #3 敏感检查覆盖全部落盘字段
 const LEAKS = [
   { field: 'title', fm: (v) => `---\ntitle: 泄漏 ${v}\n---\n`, body: '正文干净。' },
   { field: 'tags', fm: (v) => `---\ntitle: 正常标题\ntags: [leak, ${v}]\n---\n`, body: '正文干净。' },
@@ -264,6 +334,57 @@ test('#3b add：敏感值只在 title/tags/source 也必须拒绝（含 --force 
 });
 
 // ---------------------------------------------------------------- #4 备份入口
+test('#1d 同一秒连续 add 同标题同正文 5 次：5 个不同 ID，doctor exit 0', () => {
+  const root = freshRoot('uniqid');
+  // 二审 #1：旧版 id = sha1(title+秒级时间+body)，同秒必然撞同一个 ID，
+  // 5 次 add 得到 5 文件 / 1 索引，doctor exit 2。
+  for (let i = 0; i < 5; i++) {
+    kb(root, ['add', '--title', '撞号测试', '--tags', 'u', '--text', '正文 撞号唯一词，完全一样。']);
+  }
+  const files = noteFiles(root);
+  if (files.length !== 5) throw new Error(`应有 5 个文件，实际 ${files.length}`);
+  const ids = files.map(f => /^id:\s*(\S+)/m.exec(fs.readFileSync(f, 'utf8'))?.[1]).filter(Boolean);
+  const uniq = new Set(ids);
+  if (ids.length !== 5) throw new Error(`有文件缺 id 字段：${ids.length}/5`);
+  if (uniq.size !== 5) throw new Error(`ID 仍重复：${ids.join(', ')}`);
+  const doc = tryKb(root, ['doctor']);
+  if (doc.code !== 0) throw new Error(`doctor 退出码 ${doc.code}：${doc.out.trim()}`);
+  if (!/笔记文件: 5\s+索引记录: 5/.test(doc.out)) throw new Error(`doctor 计数不对：${doc.out.trim()}`);
+  return `5 次 add 得到 5 个不同 ID（${[...uniq].slice(0, 2).join(' / ')} …），doctor exit 0`;
+});
+
+test('#1e restore 遇到同 ID 冲突：默认拒绝且回收站原件不动，--new-id 才另存', () => {
+  const root = freshRoot('restoreclash');
+  const src = path.join(root, '_src');
+  makeSrc(src, '冲突笔记.md', '正文 冲突唯一词。');
+  kb(root, ['import', src]);
+  const importedRel = path.relative(root, noteFiles(root)[0]).replace(/\\/g, '/');
+  kb(root, ['remove', '冲突笔记', '--yes']);
+  // 制造冲突：把同一篇按原样再放回原位（同 ID 两份的前置状态）
+  const back = path.join(root, ...importedRel.split('/'));
+  fs.mkdirSync(path.dirname(back), { recursive: true });
+  fs.copyFileSync(path.join(root, 'trash', fs.readdirSync(path.join(root, 'trash')).filter(f => f.endsWith('.md'))[0]), back);
+  kb(root, ['reindex']);
+  const trashBefore = fs.readdirSync(path.join(root, 'trash')).filter(f => f.endsWith('.md'));
+  const r = tryKb(root, ['restore', '冲突笔记']);
+  if (r.code === 0) throw new Error('同 ID 冲突时 restore 不该成功');
+  if (!/拒绝还原|同 ID 已存在/.test(r.err + r.out)) throw new Error(`报错信息不对：${r.err.trim()}`);
+  const trashAfter = fs.readdirSync(path.join(root, 'trash')).filter(f => f.endsWith('.md'));
+  if (trashAfter.length !== trashBefore.length) throw new Error('被拒绝后回收站原件被动过');
+  const doc1 = tryKb(root, ['doctor']);
+  if (doc1.code !== 0) throw new Error(`拒绝后库应仍一致，doctor exit ${doc1.code}：${doc1.out.trim()}`);
+  // 明确要两份并存才用 --new-id
+  const r2 = tryKb(root, ['restore', '冲突笔记', '--new-id']);
+  if (r2.code !== 0) throw new Error(`--new-id 应成功：${r2.err.trim()}`);
+  const doc2 = tryKb(root, ['doctor']);
+  if (doc2.code !== 0) throw new Error(`--new-id 后 doctor exit ${doc2.code}：${doc2.out.trim()}`);
+  const files = noteFiles(root);
+  if (files.length !== 2) throw new Error(`--new-id 后应 2 篇，实际 ${files.length}`);
+  const ids = files.map(f => /^id:\s*(\S+)/m.exec(fs.readFileSync(f, 'utf8'))?.[1]);
+  if (new Set(ids).size !== 2) throw new Error(`--new-id 后 ID 仍重复：${ids.join(', ')}`);
+  return `冲突时拒绝且原件不动（doctor exit 0）；--new-id 另存后 2 篇 2 个不同 ID`;
+});
+
 test('#4 add/import/remove/restore 每个入口都触发当天首次备份', () => {
   const root = freshRoot('bak');
   const details = [];
@@ -301,6 +422,60 @@ test('#4 add/import/remove/restore 每个入口都触发当天首次备份', () 
   if (backupCount(root) !== before) throw new Error(`当天已有备份却又打了一包：${before} -> ${backupCount(root)}`);
   details.push('同日不重复');
   return details.join('、');
+});
+
+// ---------------------------------------------------------------- tar 条目（独立实现，不复用被测代码）
+test('#4b 自动与手动备份都含 assets，解包路径与 SHA-256 一致', () => {
+  const root = freshRoot('bakasset');
+  kb(root, ['add', '--title', '带附件备份笔记', '--tags', 'ba', '--text', '正文 附件备份唯一词。']);
+  // 造两个附件，其中一个带中文名 + 子目录，顺带覆盖 PAX 路径
+  const a1 = path.join(root, 'assets', '图.png');
+  const a2 = path.join(root, 'assets', '子目录', '数据 文件.bin');
+  fs.mkdirSync(path.dirname(a2), { recursive: true });
+  const buf1 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 1, 2, 3, 4, 5]);
+  const buf2 = crypto.randomBytes(2048);
+  fs.writeFileSync(a1, buf1);
+  fs.writeFileSync(a2, buf2);
+  const bakDir = path.join(root, 'backups');
+  for (const f of fs.readdirSync(bakDir)) fs.rmSync(path.join(bakDir, f));
+
+  // --- 手动 backup ---
+  const bOut = kb(root, ['backup']);
+  const bakFile = fs.readdirSync(bakDir).filter(f => f.endsWith('.tar.gz'))[0];
+  if (!bakFile) throw new Error(`backup 没产出包：${bOut.trim()}`);
+  const manualEntries = tarEntries(path.join(bakDir, bakFile));
+  const wantAssets = ['assets/图.png', 'assets/子目录/数据 文件.bin'];
+  for (const w of wantAssets) {
+    if (!manualEntries.includes(w)) throw new Error(`手动备份漏了 ${w}：${manualEntries.join(', ')}`);
+  }
+  // 解包并比对 SHA-256
+  const exDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-bakex-'));
+  try {
+    const ex = spawnSync('tar', ['-xzf', path.join(bakDir, bakFile), '-C', exDir], { encoding: 'utf8' });
+    if (ex.status !== 0) throw new Error(`解包失败(${ex.status})：${ex.stderr}`);
+    for (const [rel, buf] of [['assets/图.png', buf1], ['assets/子目录/数据 文件.bin', buf2]]) {
+      const p = path.join(exDir, ...rel.split('/'));
+      if (!fs.existsSync(p)) throw new Error(`解包后缺 ${rel}`);
+      const got = crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+      const want = crypto.createHash('sha256').update(buf).digest('hex');
+      if (got !== want) throw new Error(`${rel} SHA-256 不一致：${got.slice(0, 12)} != ${want.slice(0, 12)}`);
+    }
+    const notesInPkg = manualEntries.filter(e => e.startsWith('notes/'));
+    if (notesInPkg.length !== 1) throw new Error(`手动备份 notes 应 1 篇，实际 ${notesInPkg.length}`);
+  } finally {
+    fs.rmSync(exDir, { recursive: true, force: true });
+  }
+
+  // --- 自动备份（add 触发）也要含 assets ---
+  for (const f of fs.readdirSync(bakDir)) fs.rmSync(path.join(bakDir, f));
+  kb(root, ['add', '--title', '触发自动备份', '--tags', 'ba', '--text', '正文 自动备份唯一词。']);
+  const autoFile = fs.readdirSync(bakDir).filter(f => f.endsWith('.tar.gz'))[0];
+  if (!autoFile) throw new Error('自动备份没产出包');
+  const autoEntries = tarEntries(path.join(bakDir, autoFile));
+  for (const w of wantAssets) {
+    if (!autoEntries.includes(w)) throw new Error(`自动备份漏了 ${w}：${autoEntries.join(', ')}`);
+  }
+  return `手动备份 ${manualEntries.length} 条、自动备份 ${autoEntries.length} 条，均含 2 个附件；解包后 SHA-256 全部一致`;
 });
 
 // ---------------------------------------------------------------- tar 条目（独立实现，不复用被测代码）
