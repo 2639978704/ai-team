@@ -611,13 +611,48 @@ function autoBackupOnceADay() {
   return { file: out, entries: r.entries };
 }
 
+// 判断 a 是否在 b 之内（同一路径关系，已 resolve）。两者相等也算「在里面」，
+// 由调用方决定要不要单独拒绝「相等」这一种。
+function isInside(a, b) {
+  const rel = path.relative(b, a);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+// 二审 P1/P2（b432007）修：
+//  - P1：export --out <KB_ROOT> 时，第二轮 --no-assets 会把源库 assets/ 里的原始附件
+//    当成「上轮残留」物理删掉，是真实数据丢失。
+//  - P2：path.join 规范化了目标路径，而边界判断用原始 outDir 字符串 startsWith，
+//    .\export、C:/.../export、末尾带反斜杠这些写法全都判不中，日志说「已清理」其实没删。
+// 这里统一：先把所有路径 resolve 成真实绝对路径，再做边界判断和删除，并逐项核对
+// 待清理目标确实不指向活跃源文件。
 function cmdExport() {
   const requested = opt('out');
   if (requested === true) die('--out 需要一个目录');
   // 二审 #2：旧版直接往 --out 里写并 walk(outDir) 打包，复用目录时会把上一轮的残留文件打进新包，
   // manifest 与实际归档不一致。现在一律先在本轮独立 staging 里生成，校验通过后再落到 --out。
-  const outDir = requested || path.join(KB_ROOT, 'export', `kb-export-${stamp()}`);
+  const outDir = path.resolve(requested || path.join(KB_ROOT, 'export', `kb-export-${stamp()}`));
+  const kbRootAbs = path.resolve(KB_ROOT);
+  const notesAbs = path.resolve(NOTES);
+  const assetsAbs = path.resolve(ASSETS);
   const includeAssets = !has('no-assets');   // assets/ 默认纳入全量导出，可用 --no-assets 关掉
+
+  // P1：写任何东西之前先校验输出与源目录的关系。导出目录一旦落在库内数据目录上，
+  // 后面「清理上轮残留」就会误删源文件，所以这些目标直接拒绝。
+  if (outDir === kbRootAbs) {
+    die(`拒绝导出：--out 不能是知识库根目录本身（${outDir}）。\n` +
+        `那会让导出文件混进源库，复用时还会误删 notes/、assets/ 里的原始数据。请给一个独立目录。`);
+  }
+  for (const [label, p] of [['notes', notesAbs], ['assets', assetsAbs]]) {
+    if (outDir === p || isInside(outDir, p)) {
+      die(`拒绝导出：--out 不能是库内的 ${label}/ 目录或其子目录（${outDir}）。\n` +
+          `导出与源数据必须分开存放。请给一个独立目录。`);
+    }
+  }
+  // 反向：--out 是库的上级目录（例如整个工作区），清理同样可能波及源库
+  if (isInside(kbRootAbs, outDir)) {
+    die(`拒绝导出：--out（${outDir}）是知识库根目录的上级，清理残留可能波及源库。请给一个独立目录。`);
+  }
+
   const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-export-'));
   let manifest, listed;
   try {
@@ -662,6 +697,7 @@ function cmdExport() {
     //    OUT/notes、OUT/assets 里上一轮的旧文件还留着，和 manifest 对不上）。
     //    做法：只删「上一轮 manifest 清单里列过、本轮不再产出」的文件——绝不递归
     //    删除任意 --out 里的东西（那目录可能是用户自己的，里面还有别的东西）。
+    //    P2 修：一律用 resolve 后的绝对路径比较与删除，并逐项核对目标不是活跃源文件。
     const prevManifestPath = path.join(outDir, 'manifest.json');
     let stale = [];
     if (fs.existsSync(prevManifestPath)) {
@@ -672,17 +708,24 @@ function cmdExport() {
         stale = prev.files.filter(rel => !keep.has(rel));
       }
     }
+    const active = new Set([...files, ...walkAll(ASSETS)].map(f => path.resolve(f)));
+    const removed = [], skipped = [];
     for (const rel of stale) {
-      const p = path.join(outDir, ...rel.split('/'));
-      // 二次保险：只动 outDir 里面、且确实是上一轮清单列过的路径
-      if (p.startsWith(outDir + path.sep) && fs.existsSync(p) && fs.statSync(p).isFile()) {
-        fs.rmSync(p, { force: true });
-      }
+      const p = path.resolve(outDir, ...rel.split('/'));
+      // 三重保险：① 在 outDir 之内 ② 不落进源库的 notes/ 或 assets/ ③ 不是任何活跃源文件
+      // 注意：outDir 本身可以在 KB_ROOT 里（默认导出目录就在 KB_ROOT/export/），
+      // 所以这里只对 notes/、assets/ 这两个数据目录做排除，不能对 KB_ROOT 一刀切。
+      if (!isInside(p, outDir) || p === outDir) { skipped.push(`${rel}（不在导出目录内）`); continue; }
+      if (isInside(p, notesAbs) || isInside(p, assetsAbs)) { skipped.push(`${rel}（指向知识库数据目录，拒绝）`); continue; }
+      if (active.has(p)) { skipped.push(`${rel}（是活跃源文件，拒绝）`); continue; }
+      if (!fs.existsSync(p) || !fs.statSync(p).isFile()) continue;   // 本来就没有，不算删了
+      fs.rmSync(p, { force: true });
+      removed.push(rel);
     }
     // 清掉因此变空的目录（同样只限 outDir 之内，且不删 outDir 本身）
-    for (const rel of stale) {
-      let d = path.dirname(path.join(outDir, ...rel.split('/')));
-      while (d.startsWith(outDir + path.sep) && fs.existsSync(d) && fs.readdirSync(d).length === 0) {
+    for (const rel of removed) {
+      let d = path.dirname(path.resolve(outDir, ...rel.split('/')));
+      while (isInside(d, outDir) && d !== outDir && fs.existsSync(d) && fs.readdirSync(d).length === 0) {
         fs.rmdirSync(d);
         d = path.dirname(d);
       }
@@ -693,7 +736,10 @@ function cmdExport() {
       ensureDir(path.dirname(d));
       fs.copyFileSync(s, d);
     }
-    console.log(`已全量导出 ${records.length} 篇${assetFiles.length ? ` + ${assetFiles.length} 个附件` : '（不含附件）'} -> ${outDir}\n归档: ${path.join(outDir, 'kb-export.tar.gz')} (${fs.statSync(path.join(outDir, 'kb-export.tar.gz')).size} 字节，${entries} 条)${stale.length ? `\n清理上轮残留 ${stale.length} 个: ${stale.join(', ')}` : ''}`);
+    // 按实际结果报告：删了几个就报几个，跳过的也列出来
+    const cleanMsg = removed.length ? `\n清理上轮残留 ${removed.length} 个: ${removed.join(', ')}` : '';
+    const skipMsg = skipped.length ? `\n跳过 ${skipped.length} 个未清理: ${skipped.join(', ')}` : '';
+    console.log(`已全量导出 ${records.length} 篇${assetFiles.length ? ` + ${assetFiles.length} 个附件` : '（不含附件）'} -> ${outDir}\n归档: ${path.join(outDir, 'kb-export.tar.gz')} (${fs.statSync(path.join(outDir, 'kb-export.tar.gz')).size} 字节，${entries} 条)${cleanMsg}${skipMsg}`);
     if (has('json')) console.log(JSON.stringify(manifest, null, 2));
   } finally {
     fs.rmSync(staging, { recursive: true, force: true });

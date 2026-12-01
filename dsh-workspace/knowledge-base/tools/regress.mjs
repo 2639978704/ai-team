@@ -153,8 +153,10 @@ test('#1b remove 两次不许覆盖回收站里的旧副本', () => {
   if (fs.readdirSync(trashDir).filter(f => f.endsWith('.md')).length !== 0) {
     throw new Error('restore 后回收站应为空');
   }
-  fs.copyFileSync(path.join(root, 'notes', '2026-12', '回收站覆盖测试-' + /([0-9a-f]{12})/.exec(trashName)[1] + '.md'),
-    path.join(trashDir, trashName));
+  // 从**实际还原出来的路径**取文件，不写死月份目录（写死 2026-12 到了下个月用例就失效）
+  const restored = noteFiles(root);
+  if (restored.length !== 1) throw new Error(`restore 后 notes 应 1 篇，实际 ${restored.length}`);
+  fs.copyFileSync(restored[0], path.join(trashDir, trashName));
 
   const out = kb(root, ['remove', '回收站覆盖测试', '--yes']);
   const all = fs.readdirSync(trashDir).filter(f => f.endsWith('.md')).sort();
@@ -282,9 +284,90 @@ test('#2d 复用导出目录不会删掉不属于上轮清单的文件', () => {
   return '上轮清单之外的用户文件原样保留';
 });
 
+test('#2e 危险导出目标被拒：库根、notes/、assets/ 及其子目录，源数据 SHA 不变', () => {
+  const root = freshRoot('expdanger');
+  kb(root, ['add', '--title', '危险目标笔记', '--tags', 'd', '--text', '正文 危险目标唯一词。']);
+  const asset = path.join(root, 'assets', '原图.png');
+  fs.mkdirSync(path.dirname(asset), { recursive: true });
+  fs.writeFileSync(asset, Buffer.from([0x89, 0x50, 0x4e, 0x47, 7, 7, 7]));
+  const noteShaBefore = sha(noteFiles(root)[0]);
+  const assetShaBefore = sha(asset);
+
+  const targets = [
+    [root, '库根'],
+    [path.join(root, 'notes'), 'notes/'],
+    [path.join(root, 'assets'), 'assets/'],
+    [path.join(root, 'assets', 'sub'), 'assets 子目录'],
+  ];
+  for (const [t, label] of targets) {
+    const r = tryKb(root, ['export', '--out', t]);
+    if (r.code === 0) throw new Error(`${label} 作为 --out 未被拒绝（exit 0）`);
+    if (!/拒绝导出/.test(r.err)) throw new Error(`${label} 拒绝信息不对：${r.err.trim()}`);
+  }
+  // 源数据一个字节都不能变
+  if (sha(noteFiles(root)[0]) !== noteShaBefore) throw new Error('笔记被改动');
+  if (!fs.existsSync(asset)) throw new Error('源附件被删除');
+  if (sha(asset) !== assetShaBefore) throw new Error('源附件内容被改写');
+  for (const junk of ['notes.jsonl', 'tags.tsv', 'kb-export.tar.gz']) {
+    if (fs.existsSync(path.join(root, junk))) throw new Error(`库根被写进了 ${junk}`);
+  }
+  return `4 种危险目标全部拒绝；笔记与附件 SHA 未变，库根无导出残留`;
+});
+
+test('#2f 路径变体（相对 .\\export / 正斜杠 / 末尾反斜杠）都要清理干净', () => {
+  const root = freshRoot('expvar');
+  const outAbs = path.join(root, 'export');
+  const asset = path.join(root, 'assets', 'pic.png');
+  const results = [];
+  for (const [label, mk, cwd] of [
+    ['相对 .\\export', () => '.\\export', () => root],
+    ['正斜杠', () => outAbs.replace(/\\/g, '/'), () => process.cwd()],
+    ['末尾反斜杠', () => outAbs + '\\', () => process.cwd()],
+  ]) {
+    // 每个变体独立一轮：清空导出目录 → 建笔记+附件 → 导出 → remove → --no-assets 重导
+    fs.rmSync(outAbs, { recursive: true, force: true });
+    kbAt(root, ['add', '--title', '变体路径笔记', '--tags', 'v', '--text', '正文 变体唯一词。'], cwd());
+    fs.mkdirSync(path.dirname(asset), { recursive: true });
+    fs.writeFileSync(asset, Buffer.from([1, 2, 3, 4, 5]));
+    kbAt(root, ['export', '--out', mk()], cwd());
+    if (!fs.existsSync(path.join(outAbs, 'assets', 'pic.png'))) {
+      throw new Error(`${label}: 首轮导出缺 assets/pic.png`);
+    }
+    kbAt(root, ['remove', '变体路径笔记', '--yes'], cwd());
+    const r = kbAt(root, ['export', '--out', mk(), '--no-assets'], cwd());
+    const leftNotes = fs.existsSync(path.join(outAbs, 'notes'))
+      ? fs.readdirSync(path.join(outAbs, 'notes'), { recursive: true }).filter(f => String(f).endsWith('.md')) : [];
+    const leftAssets = fs.existsSync(path.join(outAbs, 'assets'))
+      ? fs.readdirSync(path.join(outAbs, 'assets'), { recursive: true })
+        .filter(f => fs.statSync(path.join(outAbs, 'assets', String(f))).isFile()) : [];
+    if (leftNotes.length) throw new Error(`${label}: 残留旧笔记 ${leftNotes.length} 个：${leftNotes.join(', ')}`);
+    if (leftAssets.length) throw new Error(`${label}: 残留旧附件 ${leftAssets.length} 个：${leftAssets.join(', ')}`);
+    // 报告必须与实际一致：说清理了 N 个，目录里就得真没了
+    const claimed = /清理上轮残留 (\d+) 个/.exec(r);
+    if (claimed && Number(claimed[1]) > 0 && (leftNotes.length || leftAssets.length)) {
+      throw new Error(`${label}: 日志声称清理 ${claimed[1]} 个但仍有残留`);
+    }
+    if (!claimed) throw new Error(`${label}: 没报告清理数量，无法核对实际结果`);
+    // 清掉这篇笔记，给下一个变体一个干净的库
+    for (const f of noteFiles(root)) fs.rmSync(f, { force: true });
+    fs.rmSync(asset, { force: true });
+    kbAt(root, ['reindex'], cwd());
+    results.push(`${label}(${claimed[1]})`);
+  }
+  return `三种写法均清理干净且报告与实际一致：${results.join('、')}`;
+});
+
+// 在指定 cwd 下跑 kb（相对路径变体需要）
+function kbAt(root, args, cwd) {
+  const r = spawnSync(process.execPath, [KB, ...args], {
+    encoding: 'utf8', env: { ...process.env, KB_ROOT: root }, cwd: cwd || process.cwd(), stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (r.status !== 0) throw new Error(`kb ${args[0]} 失败(${r.status})：${r.stderr || r.stdout}`);
+  return String(r.stdout || '');
+}
+
 // ---------------------------------------------------------------- #3 敏感检查覆盖全部落盘字段
-const LEAKS = [
-  { field: 'title', fm: (v) => `---\ntitle: 泄漏 ${v}\n---\n`, body: '正文干净。' },
+const LEAKS = [  { field: 'title', fm: (v) => `---\ntitle: 泄漏 ${v}\n---\n`, body: '正文干净。' },
   { field: 'tags', fm: (v) => `---\ntitle: 正常标题\ntags: [leak, ${v}]\n---\n`, body: '正文干净。' },
   { field: 'source', fm: (v) => `---\ntitle: 正常标题\nsource: ${v}\n---\n`, body: '正文干净。' },
 ];
