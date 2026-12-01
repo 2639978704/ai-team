@@ -19,6 +19,9 @@
  *   reindex                       从 Markdown 重建索引
  *   export [--out DIR]            全量导出（Markdown + JSONL + manifest）
  *   backup [--keep N]             打包备份（tar.gz）
+ *   remove <id|路径> [--yes]      把一篇移到回收站 trash/（可 restore 回来，不直接删）
+ *   trash                         列出回收站里的笔记
+ *   restore <文件名|id>           从回收站还原
  *   doctor                        自检（索引是否与文件一致）
  *   stats                         统计
  *
@@ -36,6 +39,7 @@ const NOTES = path.join(KB_ROOT, 'notes');
 const ASSETS = path.join(KB_ROOT, 'assets');
 const BACKUPS = path.join(KB_ROOT, 'backups');
 const META = path.join(KB_ROOT, '.kb');
+const TRASH = path.join(KB_ROOT, 'trash');
 const DB_PATH = path.join(META, 'index.db');
 const TAGS = ['id', 'title', 'tags', 'created', 'updated', 'source'];
 
@@ -317,6 +321,69 @@ function cmdList() {
   db.close();
   if (has('json')) return console.log(JSON.stringify(rows, null, 2));
   for (const r of rows) console.log(`${r.updated.slice(0, 10)}  ${r.title}  [${r.id}]`);
+}
+
+// 回收站：不直接删数据。remove 只把文件挪进 trash/，restore 能挪回来。
+// 铁律：不删除数据——真正的物理删除永远要人自己动手。
+function cmdRemove() {
+  const key = positional[0];
+  if (!key) die('用法: remove <id|路径片段> [--yes]');
+  const db = openDb();
+  const rows = db.prepare('SELECT id, path, title FROM notes WHERE id = ? OR path LIKE ?').all(key, `%${key}%`);
+  db.close();
+  if (!rows.length) die(`未找到：${key}`);
+  if (rows.length > 1) {
+    console.log(`匹配到 ${rows.length} 篇，请用更精确的 id：`);
+    for (const r of rows) console.log(`  [${r.id}]  ${r.title}  ${r.path}`);
+    die('一次只移一篇');
+  }
+  const r = rows[0];
+  if (!has('yes')) {
+    console.log(`将移到回收站（不删除，可 restore 还原）：\n  [${r.id}] ${r.title}\n  ${r.path}`);
+    die('确认请加 --yes');
+  }
+  ensureDir(TRASH);
+  const src = path.join(KB_ROOT, r.path);
+  if (!fs.existsSync(src)) die(`文件不存在：${r.path}`);
+  const dest = path.join(TRASH, `${r.id}-${path.basename(r.path)}`);
+  fs.renameSync(src, dest);
+  reindex({ quiet: true });
+  console.log(`已移到回收站: ${r.title} [${r.id}]\n  ${path.relative(KB_ROOT, dest)}\n还原: node kb.mjs restore ${path.basename(dest)}`);
+}
+
+function cmdTrash() {
+  if (!fs.existsSync(TRASH)) return console.log('回收站是空的');
+  const files = fs.readdirSync(TRASH).filter(f => /\.(md|markdown|txt)$/i.test(f));
+  if (!files.length) return console.log('回收站是空的');
+  console.log(`回收站：${files.length} 篇`);
+  for (const f of files.sort()) {
+    const st = fs.statSync(path.join(TRASH, f));
+    console.log(`  ${st.mtime.toISOString().slice(0, 10)}  ${f}`);
+  }
+}
+
+function cmdRestore() {
+  const key = positional[0];
+  if (!key) die('用法: restore <文件名|id>');
+  if (!fs.existsSync(TRASH)) die('回收站是空的');
+  const files = fs.readdirSync(TRASH).filter(f => /\.(md|markdown|txt)$/i.test(f));
+  const hits = files.filter(f => f === key || f.startsWith(key) || f.includes(key));
+  if (!hits.length) die(`回收站里没找到：${key}`);
+  if (hits.length > 1) {
+    console.log(`匹配到 ${hits.length} 个，请更精确：`);
+    for (const h of hits) console.log('  ' + h);
+    die('一次只还原一篇');
+  }
+  const name = hits[0];
+  // 还原到 notes/<年月>/，年月取自文件名里的 id 前的日期，取不到就用今天
+  const m = /^(\d{4}-\d{2})/.exec(name);
+  const month = m ? m[1] : new Date().toISOString().slice(0, 7);
+  const destDir = path.join(NOTES, month);
+  ensureDir(destDir);
+  const dest = path.join(destDir, name.replace(/^[0-9a-f]{12}-/, ''));
+  fs.renameSync(path.join(TRASH, name), dest);
+  reindex({ quiet: true });
+  console.log(`已还原: ${path.relative(KB_ROOT, dest)}`);
 }
 
 // ---- 极简 tar 打包（ustar + PAX，无依赖），用于备份与导出
@@ -612,6 +679,7 @@ const commands = {
   related: cmdRelated, get: cmdGet, list: cmdList, reindex: () => reindex(),
   export: cmdExport, backup: cmdBackup, doctor: cmdDoctor, stats: cmdStats,
   import: cmdImport, verify: cmdVerify,
+  remove: cmdRemove, trash: cmdTrash, restore: cmdRestore,
 };
 
 if (!cmd || cmd === 'help' || cmd === '--help') {

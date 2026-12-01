@@ -34,6 +34,9 @@ node kb.mjs verify                                   # 四条验收标准实跑�
 | `get <id\|路径片段>` | 打印全文 |
 | `list [--limit N]` | 最近更新 |
 | `import <目录\|文件> [--tags a,b] [--dry-run]` | 批量收编已有 md/txt（不改原件，复制进 `notes/imported/`） |
+| `remove <id\|路径> [--yes]` | 移到回收站 `trash/`（**不删除**，可 restore 还原；不加 `--yes` 只预览） |
+| `trash` | 列出回收站里的笔记 |
+| `restore <文件名\|id>` | 从回收站还原回 `notes/<年月>/` |
 | `reindex` | 从 Markdown 重建索引（删库也不丢数据） |
 | `export [--out DIR]` | 全量导出：Markdown + `notes.jsonl` + `manifest.json` + `tags.tsv` + `tar.gz` |
 | `backup [--keep N]` | 打包备份，默认保留 14 个 |
@@ -59,6 +62,7 @@ node kb.mjs import E:\某个文档目录 --tags "imported,tech"
 - **敏感信息闸门**：`add`/`import` 命中私钥、`sk-`、`ghp_`、`AKIA`、身份证、手机号、邮箱、明文密码即拒绝（`--force` 可覆盖，会留痕）。凭据只记「存放处」。
 - **每日自动备份**：每次 `add` 前若当天没备份就先打一包到 `backups\`，保留最近 14 个。
 - **零常驻进程**：不是服务，不占后台；要更勤的备份节奏需装计划任务（系统改动，先报 ZHOU）。
+- **不直接删数据**：`remove` 只把文件挪进 `trash/`，`restore` 能挪回来；物理删除永远由人自己动手。误 `import` 进来的一批资料可以逐篇 `remove` 清掉，不碰原件。
 
 ## 恢复
 
