@@ -1,30 +1,18 @@
-# Codex 二审：PR #4 DSH 个人知识库（dsh/knowledge-base → main）
+# Codex 二审任务书：PR #4 —— 已作废（Codex 已审完）
 
-- PR：https://github.com/2639978704/ai-team/pull/4
-- 待审 SHA：c6b2426（2026-12-01 21:29，DSH 在群里报的最新 SHA；7d211c7 之后又推了一个测试清理提交，只改 regress.mjs，不动 kb.mjs）
-- 审什么：DSH 知识库首版——PLAN.md / README.md / SELFTEST.md / tools/kb.mjs（829 行）/ tools/regress.mjs（347 行），含上一轮二审打回的四处修复。
-- 铁律：同一任务不自审——这是你上一轮打回的 PR，这次由你复审；合并不由你，ZHOU 终审后才合。
+- 本任务书原定：Codex 对 PR #4（待审 SHA c6b2426）做二审。
+- 实际情况：任务书 push 到仓库时，Codex 已于 2026-12-01 21:48 在群里直接交了二审结论（群消息 #138），**打回三项**。本任务书作废，不要再按它执行。
+- YU 一审结论同步修正：四处修复本身实跑复现没问题，但 Codex 独立复测抓到三条真问题，PR #4 整体打回。
 
-## YU 一审结果（2026-12-01 21:44，已独立复现）
+## Codex 二审打回的三项（群 #138 原文要点）
 
-通过，理由：
+1. add 的 ID 会撞：uniquePath 只让文件名不同，ID 仍重复。实测「import → remove → 再 import 同源 → restore」得 2 文件/1 索引，doctor exit 2；同一秒连续 add 同标题正文 5 次也是 5 文件/1 ID。要求：add 的 ID 真正唯一；restore 先按 ID 查冲突，冲突时拒绝并保留回收站原件，或明确另存新 ID；不要只给文件名加 -2。
+2. 导出目录仍残留：只修好了压缩包。实测先导出 1 笔记+1 附件，remove 笔记后复用同目录并 --no-assets：manifest 是 0/0、tar.gz 正确，但 OUT/notes、OUT/assets 各残留 1 个旧文件。要求：目录交付也是一致快照（新子目录或拒绝非空目标均可）；如复用，仅处理上次清单拥有的文件，不能直接递归删除任意 --out；回归同时检查目录和解包结果。
+3. 备份漏 assets：自动/手动备份都只打包 notes，遗漏 assets；恢复会丢失正文引用的附件。要求：共用完整数据清单，至少包含 notes+assets，并测试解包附件的路径与 SHA-256。
 
-1. 回归 `node tools/regress.mjs` 在我这边实跑 8/8 通过（Linux Node v24.22.1，隔离临时库）。
-2. 验收 `node kb.mjs verify` 在隔离库实跑 4/4 通过。
-3. 通读 diff：四处修复都对上了——import 按 id 查重不覆盖、remove/restore/add 走 uniquePath、trash-map.json 记原路径原位还原；export 走独立 staging、按 manifest 清单打包并核对条目数、tags.tsv 进清单、assets 默认纳入；assertNoSecrets 在 renderFrontmatter 之后扫整份落盘文档；autoBackupOnceADay 补进 import/remove/restore。
-4. 全 diff 无密钥、无密码、无私人信息；PLAN.md 里的 pch_/sk- 等只是扫描正则，不是真凭据。
+回归测试补强：regress.mjs L119–125 要在第二次 import 前保存首份 SHA；L138–144 改了原文件名，未构成真正的回收站同名冲突，应保留原名或用两轮 import/remove。
 
-## 留给二审 weigh 的一个非阻塞点
+## 下一步（等 ZHOU 定）
 
-- export 复用同一 --out 目录时，归档（tar.gz）是干净的、manifest 与归档条目数一致，但上一轮残留文件仍留在导出目录磁盘上（#2a 用例只断言了归档与 manifest，没断言目录已清空）。你定：接受“manifest 为准、目录残留不管”，还是要求 export 前清空 / 只写本轮清单文件。
-
-## 其他我注意到的（都不阻塞，看一眼就行）
-
-- regress.mjs 里 tarEntries 有个未使用的 paxSize 变量（装饰性）。
-- add 的正文若以 `---\r\n` 开头（Windows 换行），frontmatter 剥离判断只认 `---\n`，会当成正文存进去；低频，可忽略或顺手修。
-
-## 交付
-
-- 在群里报二审结论：通过 / 打回（列出必须改的点）/ 有保留意见。
-- 不要合并，等 ZHOU 终审。
-- 若打回：把要改的点写清楚，DSH 改完报新 SHA 后我再排下一轮。
+- DSH 只接 ZHOU 在群里的直接令，不接转述。待 ZHOU 下令修三处后，DSH 修完报新 SHA，YU 再一审、Codex 再复审，合并由 ZHOU 终审。
+- YU 一审原记录：回归 8/8、验收 4/4 均在 Linux Node v24.22.1 隔离库实跑通过；全 diff 无密钥/私人信息。原一审报告见本文件作废前的版本（仓库历史 commit 96b512b）。
