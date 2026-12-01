@@ -35,11 +35,20 @@ if (!fs.existsSync(KB)) {
   process.exit(1);
 }
 
-// 每个用例一个全新的临时知识库，互不影响，也不碰真实库
+// 每个用例一个全新的临时知识库，互不影响，也不碰真实库。
+// 建出来的根目录都记在 CREATED 里，由 test() 统一在用例结束后清掉——
+// 用例中途抛错也能清，不会像原先那样把失败现场的临时目录留在 %TEMP% 里。
+const CREATED = [];
 function freshRoot(label) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), `kb-regress-${label}-`));
+  CREATED.push(root);
   kb(root, ['init']);
   return root;
+}
+
+function cleanup() {
+  if (KEEP) return;
+  for (const r of CREATED.splice(0)) fs.rmSync(r, { recursive: true, force: true });
 }
 
 function kb(root, args, { allowFail = false } = {}) {
@@ -68,6 +77,8 @@ function test(name, fn) {
     results.push({ name, ok: true, detail: detail || '' });
   } catch (e) {
     results.push({ name, ok: false, detail: e.message });
+  } finally {
+    cleanup();   // 无论通过、失败还是中途抛错，都不把临时库留在 %TEMP%
   }
 }
 
@@ -112,7 +123,6 @@ test('#1a import 同一来源两次：第二次跳过，不覆盖、不新增同
   if (after.length !== 1) throw new Error(`重导后应仍 1 篇，实际 ${after.length}（发生了覆盖或重复）`);
   if (!/已存在 1 个/.test(out2)) throw new Error(`第二次导入未报告已存在：${out2.trim()}`);
   if (sha(before[0]) !== sha(after[0])) throw new Error('重导后文件内容被改写');
-  if (!KEEP) fs.rmSync(root, { recursive: true, force: true });
   return `首导 1 篇，重导 0 篇且内容未变（${path.basename(after[0])}）`;
 });
 
@@ -133,7 +143,6 @@ test('#1b remove 两次不许覆盖回收站里的旧副本', () => {
   const all = fs.readdirSync(trashDir).filter(f => f.endsWith('.md'));
   if (all.length !== 2) throw new Error(`trash 应有 2 个副本，实际 ${all.length}（旧副本被覆盖）`);
   if (sha(path.join(trashDir, first[0])) !== firstSha) throw new Error('第一份回收站副本内容被改写');
-  if (!KEEP) fs.rmSync(root, { recursive: true, force: true });
   return `trash 里两份都在：${all.sort().join(' / ')}`;
 });
 
@@ -156,7 +165,6 @@ test('#1c restore 回原相对路径，且 restore→重导 后 doctor exit 0', 
   if (files.length !== 1) throw new Error(`还原+重导后应 1 篇，实际 ${files.length}`);
   const doc = tryKb(root, ['doctor']);
   if (doc.code !== 0) throw new Error(`doctor 退出码 ${doc.code}：${doc.out.trim()}`);
-  if (!KEEP) fs.rmSync(root, { recursive: true, force: true });
   return `${relImported} → remove → restore 原位；重导被拒；doctor exit 0`;
 });
 
@@ -180,7 +188,6 @@ test('#2a 复用同一 --out 目录：只含本轮笔记，不复用残留', () 
   if (!entries.includes('tags.tsv')) throw new Error(`归档缺 tags.tsv，实际：${entries.join(', ')}`);
   if (!fs.existsSync(path.join(out, 'tags.tsv'))) throw new Error('导出目录缺 tags.tsv');
   if (entries.length !== manifest.files.length) throw new Error(`归档 ${entries.length} 条 != 清单 ${manifest.files.length} 条`);
-  if (!KEEP) fs.rmSync(root, { recursive: true, force: true });
   return `两轮导出写入同一目录：manifest.notes=2、归档 ${entries.length} 条、含 tags.tsv、无残留`;
 });
 
@@ -202,7 +209,6 @@ test('#2b assets/ 默认纳入全量导出，--no-assets 可关闭', () => {
   const e2 = tarEntries(path.join(out2, 'kb-export.tar.gz'));
   if (m2.assets !== 0) throw new Error(`--no-assets 时 assets 应 0，实际 ${m2.assets}`);
   if (e2.some(e => e.startsWith('assets/'))) throw new Error('--no-assets 仍打进了附件');
-  if (!KEEP) fs.rmSync(root, { recursive: true, force: true });
   return `默认带 assets（1 个），--no-assets 关闭；两次归档均含 tags.tsv`;
 });
 
@@ -231,7 +237,6 @@ test('#3a import：敏感值只在 frontmatter（title/tags/source）也必须�
       if (written.length) throw new Error(`${leak.field}/${kind} 有文件落盘`);
       if (!/未导入/.test(out)) throw new Error(`${leak.field}/${kind} 未报告拒绝：${out.trim()}`);
       details.push(`${leak.field}/${kind}`);
-      if (!KEEP) fs.rmSync(root, { recursive: true, force: true });
     }
   }
   return `全部拒绝并留痕：${details.join('、')}`;
@@ -255,7 +260,6 @@ test('#3b add：敏感值只在 title/tags/source 也必须拒绝（含 --force 
   const forced = tryKb(root, ['add', '--title', '误判放行', '--text', '正文干净。', '--source', 'ok@example.com', '--force']);
   if (forced.code !== 0) throw new Error(`--force 应放行：${forced.err.trim()}`);
   if (!/警告: 已用 --force/.test(forced.err)) throw new Error('--force 放行未留痕');
-  if (!KEEP) fs.rmSync(root, { recursive: true, force: true });
   return `title/tags/source 三处均拒绝；--force 放行并留痕`;
 });
 
@@ -296,7 +300,6 @@ test('#4 add/import/remove/restore 每个入口都触发当天首次备份', () 
   kb(root, ['add', '--title', '备份入口丙', '--tags', 'bak', '--text', '正文 备份入口唯一词 丙。']);
   if (backupCount(root) !== before) throw new Error(`当天已有备份却又打了一包：${before} -> ${backupCount(root)}`);
   details.push('同日不重复');
-  if (!KEEP) fs.rmSync(root, { recursive: true, force: true });
   return details.join('、');
 });
 
