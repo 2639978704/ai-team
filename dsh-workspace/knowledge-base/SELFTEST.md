@@ -372,6 +372,47 @@ export --out <KB_ROOT>  → exit 1
 默认导出目录（`KB_ROOT/export/kb-export-<stamp>`）仍正常：`export` → exit 0。
 副本上 `verify` 4/4、`doctor` exit 0。
 
+## 2026-12-02 10:xx 按 Codex 二审（7951091）续修两处（dsh-004 收尾）
+
+Codex 对 7951091 二审打回两处（群 #224），ZHOU #231 授权修。逐条修完：
+
+| 二审意见 | 修法 | 回归用例 |
+|---|---|---|
+| #1 写删前不预检全量目标：第 763 行只跳过不安全清理项，仍可能删别的旧文件、退出 0 并发布新清单 | `export` 改为**先预检全部清理目标与写入目标**：不安全或无法确认（联接、落进源数据目录、活跃源文件、非普通文件、不在导出目录内、无法 stat）一律整体 `die`，**改动前零写入**；预检全过才进入删除/写入阶段，不再打印「跳过」 | `#2h`（三方快照不变） |
+| #2 `die` 直接 `process.exit` 绕过 `finally`：拒绝后 %TEMP% 留一份含 notes/、notes.jsonl、完整归档的 staging 副本 | `die` 改为抛 `Error`；main 的 `catch` 统一设 `process.exitCode=1`（不 `process.exit`），异常展开时 `cmdExport` 的 `finally` 先把 staging 删净 | `#2i`（无残留） |
+
+### 回归测试输出（18/18）
+
+```
+node tools/regress.mjs
+
+✅ #2h junction 复现 B：写删前整体拒绝且三方快照不变
+   二轮不安全清理、三轮不安全写入均整体 exit 1 拒绝；源库/旧导出/清单三方文件集合与 SHA 全程未变
+✅ #2i 拒绝导出后 staging 临时目录无残留（die 不再绕过 finally）
+   拒绝导出后无新增 kb-export-* 临时目录（finally 已清理 staging）
+...（其余 16 条同前）...
+结果: 18/18 通过
+```
+
+**区分度复核**：同一套 18 条指向**修复前**的 7951091 → **17/18**，只有新增的 `#2h` 红，报错正是 Codex 描述的现象：
+
+```
+❌ #2h 二轮不安全清理项未被拒绝（exit 0）：
+   已全量导出 1 篇（不含附件） → …OUT
+   跳过 1 个未清理: assets/original.bin（路径含目录联接/符号链接，拒绝）
+```
+
+另外直接实测 staging 残留数：修复前跑完一轮 regress，%TEMP% 下 `kb-export-*` 从 3 个涨到 4 个（每次拒绝导出漏一份）；修复后跑完仍是 4 个，不再新增。
+
+### 真实库（副本）上的验收
+
+```
+node tools/kb.mjs verify → 结果: 4/4 通过
+node tools/kb.mjs doctor → 笔记文件: 6  索引记录: 6  结论: 索引与文件一致 (exit 0)
+```
+
+本机 `E:\DSH-Workspace\KnowledgeBase\kb.mjs` 已同步同一份修复（SHA256 与 PR 内 tools/kb.mjs 一致），两份都跑 18/18。
+
 ## 还没做 / 需要 ZHOU 拍板的
 
 1. **备份节奏**：现在是「每次写入前检查当天是否已备份」，够日常用。若要严格定时（如每天 03:00 自动跑，即使当天没写），需要装 Windows 计划任务——属于改系统设置，按铁律 3 先报 ZHOU，未擅自执行。

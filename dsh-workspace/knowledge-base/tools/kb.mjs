@@ -78,7 +78,11 @@ function assertNoSecrets(doc) {
 
 // ---------------------------------------------------------------- utils
 const nowIso = () => new Date().toISOString().replace(/\.\d+Z$/, 'Z');
-const die = (msg) => { console.error('错误: ' + msg); process.exit(1); };
+// Codex 二审 #2（dsh-004 续修）：die 不再直接 process.exit——那会绕过调用栈里的
+// finally（例如 cmdExport 的 staging 清理），把含 notes/、notes.jsonl、完整归档的
+// 临时副本留在 %TEMP%。改成抛异常，让 finally 先完成清理，再由 main 统一设退出码。
+// die 抛的是普通 Error，message 前的「错误: 」前缀在 main 的 catch 里加，避免重复。
+const die = (msg) => { throw new Error(msg); };
 const ensureDir = (p) => fs.mkdirSync(p, { recursive: true });
 const args = process.argv.slice(2);
 const cmd = args[0];
@@ -751,23 +755,54 @@ function cmdExport() {
       }
     }
     const active = new Set([...files, ...walkAll(ASSETS)].map(f => realPath(f)));
-    const removed = [], skipped = [];
+    // Codex 二审 #1（dsh-004 续修）：写删前预检**全部**清理项与写入目标，任一不安全
+    // 或无法确认就整体非零退出——绝不能「跳过一项、删掉别人、退出 0 还发布新清单」。
+    // 预检阶段只读不写；只有全部通过才进入下面的删除/写入阶段。
+    const cleanPlan = [];   // { rel, p, action: 'delete' | 'absent' }
+    const unsafe = [];
     for (const rel of stale) {
       const p = path.resolve(outDir, ...rel.split('/'));
       // 三重保险：① 在 outDir 之内 ② 不落进源库的 notes/ 或 assets/ ③ 不是任何活跃源文件
       // 注意：outDir 本身可以在 KB_ROOT 里（默认导出目录就在 KB_ROOT/export/），
       // 所以这里只对 notes/、assets/ 这两个数据目录做排除，不能对 KB_ROOT 一刀切。
-      if (!isInside(p, outDir) || p === outDir) { skipped.push(`${rel}（不在导出目录内）`); continue; }
+      if (!isInside(p, outDir) || p === outDir) { unsafe.push(`${rel}（不在导出目录内，无法确认安全）`); continue; }
       // dsh-004：待删目标本身（含其父链）不得含 junction/symlink——复现 B 就是
       // OUT/assets 是指向 KB_ROOT/assets 的联接，字符串判断全过、真实删的是源附件。
-      if (firstLinkInPath(p)) { skipped.push(`${rel}（路径含目录联接/符号链接，拒绝）`); continue; }
+      if (firstLinkInPath(p)) { unsafe.push(`${rel}（路径含目录联接/符号链接）`); continue; }
       // 用真实文件系统位置做边界判断，绕不过联接。
       const pReal = realPath(p);
       if (isInside(pReal, notesReal) || isInside(pReal, assetsReal)) {
-        skipped.push(`${rel}（真实位置指向知识库数据目录，拒绝）`); continue;
+        unsafe.push(`${rel}（真实位置指向知识库数据目录）`); continue;
       }
-      if (active.has(pReal)) { skipped.push(`${rel}（是活跃源文件，拒绝）`); continue; }
-      if (!fs.existsSync(p) || !fs.statSync(p).isFile()) continue;   // 本来就没有，不算删了
+      if (active.has(pReal)) { unsafe.push(`${rel}（是活跃源文件）`); continue; }
+      // 目标不是普通文件（目录、设备、无法 stat）一律视为无法确认，拒绝。
+      let st = null;
+      try { st = fs.statSync(p); } catch (e) { if (e.code !== 'ENOENT') { unsafe.push(`${rel}（无法 stat：${e.code}）`); continue; } }
+      if (st && !st.isFile()) { unsafe.push(`${rel}（目标不是普通文件）`); continue; }
+      cleanPlan.push({ rel, p, action: st ? 'delete' : 'absent' });
+    }
+    // 写入目标预检：OUT/assets 是联接时 copyFileSync 会把导出文件写进源库 assets/。
+    const writePlan = [];   // { rel, s, d }
+    for (const rel of [...listed, 'kb-export.tar.gz']) {
+      const s = path.join(staging, ...rel.split('/'));
+      const d = path.join(outDir, ...rel.split('/'));
+      const outLink = firstLinkInPath(d);
+      if (outLink) { unsafe.push(`写入目标 ${rel} 含目录联接/符号链接（${outLink}）`); continue; }
+      const dReal = realPath(d);
+      if (isInside(dReal, notesReal) || isInside(dReal, assetsReal)) {
+        unsafe.push(`写入目标 ${rel} 真实位置落进知识库数据目录`); continue;
+      }
+      writePlan.push({ rel, s, d });
+    }
+    // 任一清理/写入目标不安全或无法确认：整体拒绝，零改动、非零退出。
+    if (unsafe.length) {
+      die(`拒绝导出：写删前预检发现 ${unsafe.length} 个不安全/无法确认的目标，未改动导出目录：\n  ` + unsafe.join('\n  '));
+    }
+
+    // ---- 预检全部通过，才开始真正改动 ----
+    const removed = [];
+    for (const { rel, p, action } of cleanPlan) {
+      if (action === 'absent') continue;   // 本来就没有，不算删了
       fs.rmSync(p, { force: true });
       removed.push(rel);
     }
@@ -779,24 +814,13 @@ function cmdExport() {
         d = path.dirname(d);
       }
     }
-    for (const rel of [...listed, 'kb-export.tar.gz']) {
-      const s = path.join(staging, ...rel.split('/'));
-      const d = path.join(outDir, ...rel.split('/'));
-      // dsh-004：写入目标同样要防联接——OUT/assets 是联接时，copyFileSync 会
-      // 把导出文件写进源库 assets/。含联接或真实落点进源数据目录一律拒绝。
-      const outLink = firstLinkInPath(d);
-      if (outLink) die(`拒绝导出：写入目标含目录联接/符号链接（${outLink}），可能覆盖源数据。`);
-      const dReal = realPath(d);
-      if (isInside(dReal, notesReal) || isInside(dReal, assetsReal)) {
-        die(`拒绝导出：写入目标真实位置落进知识库数据目录（${d}）。`);
-      }
+    for (const { s, d } of writePlan) {
       ensureDir(path.dirname(d));
       fs.copyFileSync(s, d);
     }
-    // 按实际结果报告：删了几个就报几个，跳过的也列出来
+    // 预检全部通过、无任何跳过；报告实际清理数量
     const cleanMsg = removed.length ? `\n清理上轮残留 ${removed.length} 个: ${removed.join(', ')}` : '';
-    const skipMsg = skipped.length ? `\n跳过 ${skipped.length} 个未清理: ${skipped.join(', ')}` : '';
-    console.log(`已全量导出 ${records.length} 篇${assetFiles.length ? ` + ${assetFiles.length} 个附件` : '（不含附件）'} -> ${outDir}\n归档: ${path.join(outDir, 'kb-export.tar.gz')} (${fs.statSync(path.join(outDir, 'kb-export.tar.gz')).size} 字节，${entries} 条)${cleanMsg}${skipMsg}`);
+    console.log(`已全量导出 ${records.length} 篇${assetFiles.length ? ` + ${assetFiles.length} 个附件` : '（不含附件）'} -> ${outDir}\n归档: ${path.join(outDir, 'kb-export.tar.gz')} (${fs.statSync(path.join(outDir, 'kb-export.tar.gz')).size} 字节，${entries} 条)${cleanMsg}`);
     if (has('json')) console.log(JSON.stringify(manifest, null, 2));
   } finally {
     fs.rmSync(staging, { recursive: true, force: true });
@@ -1000,8 +1024,15 @@ const commands = {
 
 if (!cmd || cmd === 'help' || cmd === '--help') {
   console.log(fs.readFileSync(new URL(import.meta.url), 'utf8').split('*/')[0]);
-  process.exit(0);
+  process.exitCode = 0;
+} else {
+  try {
+    if (!commands[cmd]) die(`未知命令: ${cmd}（可用: ${Object.keys(commands).join(', ')}）`);
+    commands[cmd]();
+  } catch (e) {
+    // Codex 二审 #2：这里只设退出码，绝不 process.exit——异常展开时 cmdExport 的
+    // finally 已先把 staging 临时目录删干净，进程正常退出，退出码由 exitCode 决定。
+    console.error('错误: ' + e.message);
+    process.exitCode = 1;
+  }
 }
-if (!commands[cmd]) die(`未知命令: ${cmd}（可用: ${Object.keys(commands).join(', ')}）`);
-try { commands[cmd](); }
-catch (e) { die(e.message); }

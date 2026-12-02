@@ -11,7 +11,8 @@
  *   4. 备份：add/import/remove/restore 四个会改库的入口都必须触发当天首次备份。
  *   5. dsh-004（Codex #167 P1）：目录联接（junction/symlink）不得绕过源数据保护——
  *      A. --out 指向 KB_ROOT 的联接；B. OUT/assets 指向 KB_ROOT/assets 的联接。
- *      两条都要求写删前拒绝/跳过，源文件集合与 SHA-256 不变。
+ *      两条都要求写删前整体拒绝（非零退出），源库/旧导出/清单三方文件集合与 SHA-256 不变。
+ *   6. Codex 二审续修：#2h 不接受「退出 0 + 打印跳过」；#2i 拒绝后 staging 临时目录无残留。
  *
  * 用法: node tools/regress.mjs [--keep]（--keep 保留临时库，便于出事时翻现场）
  * 退出码: 0 全过；1 有失败。
@@ -402,32 +403,68 @@ test('#2g junction 复现 A：--out 指向 KB_ROOT 的目录联接，导出被�
   return `首轮/二轮均 exit 1 拒绝；源附件集合与 SHA 未变（${Object.keys(before).join(', ')}）`;
 });
 
-test('#2h junction 复现 B：OUT/assets 指向 KB_ROOT/assets 的联接，清理/写入不删源附件', () => {
+// Codex 二审 #1：不接受「退出 0 且打印跳过」算通过；不安全就整体非零退出，
+// 且源库、旧导出目录、清单的文件集合与 SHA 三者全部不变。
+const snapshotTree = (dir) => {
+  const m = {};
+  if (!fs.existsSync(dir)) return m;
+  for (const f of fs.readdirSync(dir, { recursive: true })) {
+    const p = path.join(dir, String(f));
+    if (fs.statSync(p).isFile()) m[String(f).replace(/\\/g, '/')] = sha(p);
+  }
+  return m;
+};
+
+test('#2h junction 复现 B：OUT/assets 指向 KB_ROOT/assets 的联接，写删前整体拒绝且三方快照不变', () => {
   const root = freshRoot('juncB');
   kb(root, ['add', '--title', '联接B笔记', '--tags', 'j', '--text', '正文 联接B唯一词。']);
-  const asset = seedAsset(root);
-  const before = assetSet(root);
+  seedAsset(root);
   const out = path.join(root, '..', path.basename(root) + '-OUT');
   CREATED.push(out);
   fs.mkdirSync(out, { recursive: true });
-  // 首轮正常导出（建立 OUT/assets）
+  // 首轮正常导出（建立 OUT/assets 与 manifest.json）
   kb(root, ['export', '--out', out]);
   // 把 OUT/assets 换成指向源库 assets 的联接
   const outAssets = path.join(out, 'assets');
   if (fs.existsSync(outAssets)) fs.rmSync(outAssets, { recursive: true, force: true });
   makeJunction(path.join(root, 'assets'), outAssets);
-  // 二轮 --no-assets：清理阶段不得删源附件；写入阶段若产出 assets 也必须拒绝
+  // 记录三方基线：源库笔记+附件、旧导出目录全树、清单文件
+  const srcBefore = snapshotTree(root);
+  const outBefore = snapshotTree(out);
+  const manifestBefore = sha(path.join(out, 'manifest.json'));
+  // 二轮 --no-assets：旧清单里的 assets/original.bin 待清理，但其父链含联接，
+  // 写删前预检必须判不安全 → 整体非零退出，不允许「跳过 + 退出 0」。
   const r2 = tryKb(root, ['export', '--out', out, '--no-assets']);
-  if (!sameSet(assetSet(root), before)) throw new Error('二轮 --no-assets 后源附件集合或 SHA 变化');
-  if (r2.code === 0 && !/跳过/.test(r2.out)) {
-    throw new Error(`二轮未报告跳过联接目标：${r2.out.trim()}`);
-  }
-  // 带 assets 再导一次：写入目标含联接时必须拒绝
+  if (r2.code === 0) throw new Error(`二轮不安全清理项未被拒绝（exit 0）：${r2.out.trim()}`);
+  if (!/拒绝导出/.test(r2.err)) throw new Error(`二轮拒绝信息不对：${r2.err.trim()}`);
+  if (!sameSet(snapshotTree(root), srcBefore)) throw new Error('二轮后源库文件集合或 SHA 变化');
+  if (!sameSet(snapshotTree(out), outBefore)) throw new Error('二轮后旧导出目录文件集合或 SHA 变化');
+  if (sha(path.join(out, 'manifest.json')) !== manifestBefore) throw new Error('二轮后清单被改写');
+  // 三轮带 assets：写入目标 OUT/assets 含联接，同样整体拒绝。
   const r3 = tryKb(root, ['export', '--out', out]);
   if (r3.code === 0) throw new Error('带 assets 导出时 OUT/assets 联接未被拒绝（exit 0）');
-  if (!/拒绝导出/.test(r3.err)) throw new Error(`写入侧拒绝信息不对：${r3.err.trim()}`);
-  if (!sameSet(assetSet(root), before)) throw new Error('三轮后源附件集合或 SHA 变化');
-  return `二轮跳过联接目标、三轮带附件导出被拒；源附件集合与 SHA 全程未变`;
+  if (!/拒绝导出/.test(r3.err)) throw new Error(`三轮拒绝信息不对：${r3.err.trim()}`);
+  if (!sameSet(snapshotTree(root), srcBefore)) throw new Error('三轮后源库文件集合或 SHA 变化');
+  if (!sameSet(snapshotTree(out), outBefore)) throw new Error('三轮后旧导出目录文件集合或 SHA 变化');
+  return `二轮不安全清理、三轮不安全写入均整体 exit 1 拒绝；源库/旧导出/清单三方文件集合与 SHA 全程未变`;
+});
+
+// Codex 二审 #2：拒绝导出后不得在 %TEMP% 留下含 notes/、notes.jsonl、归档的 staging 副本。
+test('#2i 拒绝导出后 staging 临时目录无残留（die 不再绕过 finally）', () => {
+  const root = freshRoot('noresidue');
+  kb(root, ['add', '--title', '残留测试笔记', '--tags', 'j', '--text', '正文 残留唯一词。']);
+  seedAsset(root);
+  const before = new Set(fs.readdirSync(os.tmpdir()).filter(n => n.startsWith('kb-export-')));
+  // 触发一次「写入目标含联接」的拒绝（die 路径），该路径发生在 staging 已建好之后。
+  const rootLink = path.join(root, '..', path.basename(root) + '-LINK');
+  CREATED.push(rootLink);
+  makeJunction(root, rootLink);
+  const r = tryKb(root, ['export', '--out', rootLink]);
+  if (r.code === 0) throw new Error('联接 --out 未被拒绝');
+  const after = fs.readdirSync(os.tmpdir()).filter(n => n.startsWith('kb-export-'));
+  const leaked = after.filter(n => !before.has(n));
+  if (leaked.length) throw new Error(`拒绝后残留 staging 临时目录：${leaked.join(', ')}`);
+  return `拒绝导出后无新增 kb-export-* 临时目录（finally 已清理 staging）`;
 });
 
 // 在指定 cwd 下跑 kb（相对路径变体需要）
