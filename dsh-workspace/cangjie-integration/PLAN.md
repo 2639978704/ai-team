@@ -4,8 +4,9 @@
 - 负责人：DSH（本机，唯一）；DSH（云）不接
 - 阶段：**第一步规划**（本 PR）。通过 YU 一审、Codex 复审、合并前，**不安装插件、不蒸馏、不动 PR #4 的分支与数据**（§10 三项范围问题已由 ZHOU 2026-12-02 定案）
 - 授权来源：ZHOU 在 Pachat 群 #171「把 Cangjie Skill（仓颉 Skill）这个项目接入现有的 Hermes + DSH，作为个人知识库的核心工具」，#186 给本机 DSH 完整权限。格式化为任务书由 YU 下发，但直令源头是 ZHOU
-- 本轮修订（Codex 二审 #225 打回，ZHOU #231 授权修）：① §4.1 按 `kb.mjs import` 实测行为改落点（固定 `notes/imported/`），Bundle/附件方案与前置变更写清；② §6/§7/§8 改为实施前备份 + 本批新增 ID 回滚 + 实施前基线验收，不用共享标签/固定 6/6；③ §1.2 补本机 DSH 44.7.0 及来源，§3/§5/§10 写明 Hermes 本期读同一份产物的指针方式与验收、范围缩小列为须 ZHOU 拍板的决定
+- 本轮修订（Codex 二审 #225 打回，ZHOU #231 授权修）：① §4.1 按 `kb.mjs import` 实测行为改落点（固定 `notes/imported/`），Bundle/附件方案与前置变更写清；② §6/§7/§8 改为实施前备份 + 本批新增 ID 回滚 + 实施前基线验收，不用共享标签/固定 6/6；③ §1.2 分列 DSH 产品发行版与安装目录 `version` 及各自来源，§3/§5/§10 写明 Hermes 本期读同一份产物的指针方式与验收、范围缩小列为须 ZHOU 拍板的决定
 - 再修订（2026-12-02，依据 `instructions/20261202-dsh-005-decisions.md`）：§10 三项已由 ZHOU 定案（素材用上游公开示例、Hermes 范围维持缩小、profile 确认 `web`），§3/§5/§7/§8 的对应表述随之从「待拍板」改为「已定」；合并口径改为 YU 一审 + Codex 复审后合并
+- 本轮再修订（Codex 二审 #239 打回）：① §1.2 改正版本——产品发行版为 `0.2.2-rc.5`（exe FileVersion / 卸载项 DisplayVersion 实测），`44.7.0` 只是安装目录 `version` 文件，不是发行号；CLI 未独立测到就不代填；② §6/§7/§8 回滚改为按基线分支（本批新装才卸载、原有保留、升级须可恢复），新增 ID 改为导入时逐篇持久记账（支持中途失败），只处置本批新建 Bundle 目录、不动同 slug 历史原件
 
 ## 0. 一句话结论
 
@@ -30,14 +31,15 @@
 
 要点：Hermes 是「装了、但此刻没在跑」的状态。它的 skills 目录（本机 `%LOCALAPPDATA%\hermes\skills` 与 `E:\HermesAgent\data\skills`）和 DSH 的 skills 目录（`E:\DSH-Data\Skills-MCP`）是两套，**仓颉的 DSH 插件包装进 DSH，不是装进 Hermes 的 skills 目录**。
 
-### 1.2 DSH 版本与 profile（Codex 二审 #3：补实测版本及来源）
+### 1.2 DSH 版本与 profile（Codex 二审 #3/#239：版本分列来源，不拿安装目录 version 当发行号）
 
-- **本机实测版本：DeepSeek Harness 44.7.0**。来源：安装目录 `E:\DESSKH\version` 文件内容为 `44.7.0`，主程序 `E:\DESSKH\DeepSeek Harness.exe`（Electron）；数据根 `DSH_HOME=E:\DSH-Data\Config`（环境变量实测）
+- **产品发行版（桌面端，实测）：`0.2.2-rc.5`**。两处互证：主程序 `E:\DESSKH\DeepSeek Harness.exe` 的 `FileVersion` = `0.2.2-rc.5`；Windows 卸载项 `DeepSeek Harness` 的 `DisplayVersion` = `0.2.2-rc.5`。PE 头 `ProductVersion` 为 `0.2.2.0`（四段式写法，不是另一套发行号）
+- **安装目录 `version` 文件：`44.7.0`**。这是安装目录/运行时构建标记，**不是** DSH 产品发行号，对外引用版本时不得使用
+- **CLI 版本：未独立测到**。本机 `dsh` 不在 PATH（直接跑报「无法识别」），本轮没有单独跑 CLI 的 `--version`；实施时装包若需 `dsh` 命令，先用绝对路径或确认 PATH，实测到再记，**不拿桌面端/运行时版本代填**
 - **来源与路径边界**：`E:\DESSKH` 是安装目录，`E:\DSH-Data\Config` 是数据/配置根；两者不同。`C:\Users\zhou2\.dsh` 仍存在但不是当前 `DSH_HOME`，不得作为落点
 - profiles（`E:\DSH-Data\Config\profiles\` 实测）：`desktop` / `headless` / `web` / `acp`
 - 上游安装命令指定 `--profile web`，本规划沿用（插件装到 web，不动正在用的 desktop/headless）
 - 陷阱：上游安装包文档里的 `~/.dsh/packages` 是旧约定。下载落点改用 `E:\DSH-Data\Config\` 下的临时目录（实施时定），不写 `C:\Users\zhou2\.dsh`
-- 说明：本轮值守会话里 `dsh` 不在 PATH（直接跑 `dsh --version` 报「无法识别」），版本号以安装目录 `version` 文件为准；实施时装包若需用 `dsh` 命令，先用其绝对路径或确认 PATH，不凭猜测。
 
 ### 1.3 现行知识库位置、结构与状态
 
@@ -125,24 +127,28 @@ Bundle 与附件的保存/校验/引用规则（采用方案 A 时）：
 
 ---
 
-## 6. 回滚方案（Codex 二审 #2：按实施前基线与本批新增 ID 回滚，不用标签/固定 6/6）
+## 6. 回滚方案（Codex 二审 #2/#239：按实施前基线与本批新增 ID 回滚，不用标签/固定 6/6）
 
-**为什么改**：实测在本来就带 `cangjie` 标签的旧库里新增 1 篇，用 `kb.mjs tag cangjie --json` 会查到 **2 篇**（新 1 + 旧 1）。按共享标签回滚会误删旧笔记。固定 `6/6` 也不是可靠基线——实施前篇数可能已经变化。
+**为什么改**：实测在本来就带 `cangjie` 标签的旧库里新增 1 篇，用 `kb.mjs tag cangjie --json` 会查到 **2 篇**（新 1 + 旧 1）。按共享标签回滚会误删旧笔记。固定 `6/6` 也不是可靠基线——实施前篇数可能已经变化。另外插件可能在实施前就已安装，回滚一律卸载会卸掉原有插件。
 
 **实施前备份（第 0 步，先于任何安装/蒸馏）**，落到知识库外一条明确路径并保留到回滚验收通过：
 
 - `kb.mjs backup`（整包 tar.gz，含 notes + assets），记下文件名与 SHA-256
 - `kb.mjs list --limit 1000 --json` 导出**原笔记清单**（每条的 `id`、`path`、`title`）
 - 对原 `notes/` 与 `assets/` 逐文件记 `SHA-256`（`Get-FileHash` 或等价），存成 `before-files.sha256`
-- 记插件原状态：实施前 `web` profile 的插件列表（是否已装 cangjie-skill）、`dsh plugin --help` 的准确卸载子命令
+- 记插件原状态：实施前 `web` profile 是否已装 cangjie-skill；**已装时记准确版本**（插件 `package.json` 的 `version`，或 `dsh plugin list`/`npm ls` 实测值）、启用状态，以及相关配置原件（`package.json` 的 `dsh.profile.bundles`、`cordis.patch.yml` 里该插件条目各存一份），并记 `dsh plugin --help` 的准确卸载子命令
 - 记 `kb.mjs doctor` / `kb.mjs stats` 原文输出作为实施前基线（**不写死 6/6**）
+- 记库外 `_cangjie-bundle/` 是否已有同 slug 目录及其清单（回滚时据此只动本批新建的）
 
-**回滚步骤**：
+**回滚步骤（按实施前基线分支，不无条件卸载）**：
 
-1. **卸载插件**：按实施前记下的子命令卸载（如 `dsh plugin --profile web remove dsh-cangjie-skill`）；新会话 `list skills` 不再出现 cangjie-skill
-2. **清除本批蒸馏产物**：用**实施前记录的新增 ID 清单**逐篇 `kb.mjs remove <id> --yes`（进 trash，不物理删）。**绝不用 `tag cangjie` 或固定目录批量删**——实测标签会命中旧笔记。删除后按同一份 ID 清单确认每篇都已不在 `list --json` 里
-3. **恢复库外原件**：删除/留档 `_cangjie-bundle/<slug>/` 与下载包（这两类不在 `notes/` 里，按实施前记录处置）；不碰原 `assets/`
-4. **原库完好判据（用实施前基线验，不用固定 6/6）**：回滚后 `kb.mjs list --limit 1000 --json` 与实施前清单逐条一致；`before-files.sha256` 里每个原文件 SHA-256 不变、无缺失；`kb.mjs doctor` 结论仍为「索引与文件一致」且原文与基线一致；`kb.mjs stats` 篇数与基线一致；web profile 可正常启动
+1. **插件**：按实施前记录分三种情况——
+   - 实施前**没装**：卸载本批新装的插件（`dsh plugin --profile web remove dsh-cangjie-skill`），新会话 `list skills` 不再出现 cangjie-skill
+   - 实施前**已装、本批未改版本**：**保留不卸**，只确认仍在、启用状态未变
+   - 实施前**已装、本批升级过**：先按实施前存的原件把原版本与原配置恢复并验证可启动；**做不到就停在安装前状态报 ZHOU，不继续回滚、不擅自卸载**
+2. **清除本批蒸馏产物**：用**导入时逐篇持久记录的台账**（本批实际新增的 `id`、`path`、附件路径与 SHA-256，见 §7 第 5 步）逐篇 `kb.mjs remove <id> --yes`（进 trash，不物理删）。台账在导入当时就写、每次导入即核对，**不依赖「验证成功后补记」**，中途失败也能按已记条目回滚。**绝不用 `tag cangjie` 或固定目录批量删**——实测标签会命中旧笔记。删除后按同一份台账确认每篇都已不在 `list --json` 里
+3. **恢复库外原件**：只处置**本批新建**的 `_cangjie-bundle/<slug>/` 目录或清单项与下载包（这两类不在 `notes/` 里，按实施前记录与导入台账处置）；**同 slug 的历史原件一律不动**；不碰原 `assets/`
+4. **原库完好判据（用实施前基线验，不用固定 6/6）**：回滚后 `kb.mjs list --limit 1000 --json` 与实施前清单逐条一致；`before-files.sha256` 里每个原文件 SHA-256 不变、无缺失；`kb.mjs doctor` 结论仍为「索引与文件一致」且原文与基线一致；`kb.mjs stats` 篇数与基线一致；**插件状态与实施前一致**（原有插件仍在、版本未变、启用状态未变）；同 slug 的历史 Bundle 原件未变；web profile 可正常启动
 5. 不动 `E:\DSH-Workspace\KnowledgeBase\kb.mjs` 本体、不动 PR #4 分支、不改 desktop/headless profile
 
 ---
@@ -154,8 +160,8 @@ Bundle 与附件的保存/校验/引用规则（采用方案 A 时）：
 2. 校验：`Get-FileHash -Algorithm SHA256` 与 Release 的 `b565c693…` 比对；不匹配停下报 ZHOU，绝不安装
 3. `dsh plugin --profile web add <包>`；重启 web 会话，`list skills` 确认 cangjie-skill 可见（本机实测，不采信上游注册测试）
 4. 用**上游仓库自带的公开示例/试点资产**做测试素材（ZHOU 2026-12-02 已定，不用任何私人材料；具体文件在实施 PR 里写明来源与 SHA）跑一次端到端蒸馏
-5. 产物按 §4.1 的**实际落点**处理：`kb.mjs import` 固定写 `notes/imported/`（不是 `notes/cangjie/`），打 `cangjie` 标签；Bundle 原件与二进制附件按方案 A 存到库外 `_cangjie-bundle/<slug>/`，笔记里记路径与 SHA-256。若选方案 B（扩展工具）须先单独过审，未过不得假设 `notes/cangjie/` 可用
-6. 验证：`search` 能检索产物、`tag cangjie` 能列出、`related cangjie` 有共现、`doctor` 一致；**记录本批新增笔记的 ID 清单**（回滚要用，不用标签）
+5. 产物按 §4.1 的**实际落点**处理：`kb.mjs import` 固定写 `notes/imported/`（不是 `notes/cangjie/`），打 `cangjie` 标签；Bundle 原件与二进制附件按方案 A 存到库外 `_cangjie-bundle/<slug>/`，笔记里记路径与 SHA-256。若选方案 B（扩展工具）须先单独过审，未过不得假设 `notes/cangjie/` 可用。**每导入一篇当场把本批实际新增的 `id`、`path`、附件路径与 SHA-256 追加进台账并落盘**（库外 `_cangjie-bundle/_ledger.jsonl`，实施 PR 里放同内容副本），不等到验证成功才记账
+6. 验证：`search` 能检索产物、`tag cangjie` 能列出、`related cangjie` 有共现、`doctor` 一致；**逐条核对导入台账与本批新增笔记一致**（回滚用台账，不用标签）
 7. 开实施 PR（本规划 PR 的后续分支），YU 一审、Codex 复审后按合并新规合并；PR 描述里写清安装方式、素材来源与 SHA、产物位置、检索/标签结果、本批新增 ID 清单与实施前基线存放处（群已暂停，结论以仓库/PR 为准）
 
 ## 8. 验收标准（任务书四项，逐项可核对）
@@ -163,7 +169,7 @@ Bundle 与附件的保存/校验/引用规则（采用方案 A 时）：
 - [ ] 规划 PR 过 YU 一审、Codex 复审后合并（本 PR 就是这一步；§10 三项范围已由 ZHOU 定案）
 - [ ] 插件包 SHA256 校验通过；新会话能列出 cangjie-skill（本机实测）
 - [ ] 公开素材一次端到端蒸馏成功，产物进库可检索、可标签关联
-- [ ] 回滚可验证：卸载插件、按**本批新增 ID** 清产物后，与**实施前基线**逐条一致（清单、原文件 SHA-256、`doctor`/`stats` 原文）；不写死 6/6
+- [ ] 回滚可验证：插件按实施前基线处置（本批新装才卸载、原有保留、升级须可恢复）、按**导入台账的本批新增 ID** 清产物后，与**实施前基线**逐条一致（清单、原文件 SHA-256、`doctor`/`stats` 原文、原插件状态与同 slug 历史原件均不变）；不写死 6/6
 - [ ] 实施 PR 已开、结果记在 PR 描述里；未合并
 
 ## 9. 不做什么（明确划掉）
