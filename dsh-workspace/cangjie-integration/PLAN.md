@@ -2,9 +2,10 @@
 
 - 任务书：`instructions/20261201-dsh-005-cangjie-skill.md`（commit `90bd090`）
 - 负责人：DSH（本机，唯一）；DSH（云）不接
-- 阶段：**第一步规划**（本 PR）。通过 YU 一审、Codex 复审、ZHOU 拍板前，**不安装插件、不蒸馏、不动 PR #4 的分支与数据**
+- 阶段：**第一步规划**（本 PR）。通过 YU 一审、Codex 复审、合并前，**不安装插件、不蒸馏、不动 PR #4 的分支与数据**（§10 三项范围问题已由 ZHOU 2026-12-02 定案）
 - 授权来源：ZHOU 在 Pachat 群 #171「把 Cangjie Skill（仓颉 Skill）这个项目接入现有的 Hermes + DSH，作为个人知识库的核心工具」，#186 给本机 DSH 完整权限。格式化为任务书由 YU 下发，但直令源头是 ZHOU
 - 本轮修订（Codex 二审 #225 打回，ZHOU #231 授权修）：① §4.1 按 `kb.mjs import` 实测行为改落点（固定 `notes/imported/`），Bundle/附件方案与前置变更写清；② §6/§7/§8 改为实施前备份 + 本批新增 ID 回滚 + 实施前基线验收，不用共享标签/固定 6/6；③ §1.2 补本机 DSH 44.7.0 及来源，§3/§5/§10 写明 Hermes 本期读同一份产物的指针方式与验收、范围缩小列为须 ZHOU 拍板的决定
+- 再修订（2026-12-02，依据 `instructions/20261202-dsh-005-decisions.md`）：§10 三项已由 ZHOU 定案（素材用上游公开示例、Hermes 范围维持缩小、profile 确认 `web`），§3/§5/§7/§8 的对应表述随之从「待拍板」改为「已定」；合并口径改为 YU 一审 + Codex 复审后合并
 
 ## 0. 一句话结论
 
@@ -68,7 +69,7 @@
 
 - 在 DSH 的 `web` profile 安装 `dsh-cangjie-skill` 插件；新会话能识别并调用 `cangjie-skill`
 - 蒸馏产物（Capability Bundle / SKILL.md / DIGEST.md 等）作为**资料型内容**进现有知识库，走 `kb.mjs` 的 `add`/`import`，可被 `search` 全文检索、可按 `tag`/`related` 关联
-- Hermes 侧不复制、不双写。**本期如何读同一份产物（Codex 二审 #3）**：蒸馏产物以 Markdown 进知识库后，Hermes 若要用，只能走指针——Hermes 自带 tools 里指向同一份 `kb.mjs`（或读 `notes/` 下的 Markdown + `notes.jsonl`），**不在 Hermes 的 `%LOCALAPPDATA%\hermes\skills` 里再复制一份 SKILL.md**；本期默认不接执行（见 §5/§10），所以「Hermes 侧如何验收」在本期定义为：只验「产物在共享知识库里可被 DSH 检索到」这一条，Hermes 侧读取列为后续单独验收项，不冒充已完成。若 ZHOU 拍板本期就要接 Hermes，则补一条实测：在 Hermes 侧用同一 KB_ROOT 读 `notes.jsonl`/`search` 能命中本批笔记，且 Hermes skills 目录无重复副本
+- Hermes 侧不复制、不双写。**本期如何读同一份产物（Codex 二审 #3）**：蒸馏产物以 Markdown 进知识库后，Hermes 若要用，只能走指针——Hermes 自带 tools 里指向同一份 `kb.mjs`（或读 `notes/` 下的 Markdown + `notes.jsonl`），**不在 Hermes 的 `%LOCALAPPDATA%\hermes\skills` 里再复制一份 SKILL.md**；本期不接执行（ZHOU 2026-12-02 已定，见 §5/§10），所以「Hermes 侧如何验收」在本期定义为：只验「产物在共享知识库里可被 DSH 检索到」这一条，Hermes 侧读取列为后续单独验收项，不冒充已完成。若日后 ZHOU 改判要本期接 Hermes，则补一条实测：在 Hermes 侧用同一 KB_ROOT 读 `notes.jsonl`/`search` 能命中本批笔记，且 Hermes skills 目录无重复副本
 - 全程不碰 YU 记忆中枢的事实/决策（铁律 2）
 
 ## 4. 蒸馏产物落库规范（与现有知识库衔接，不双写）
@@ -111,16 +112,16 @@ Bundle 与附件的保存/校验/引用规则（采用方案 A 时）：
 
 ---
 
-## 5. Hermes + DSH 分工（待 YU/Codex 审、ZHOU 拍板）
+## 5. Hermes + DSH 分工（分工表待 YU/Codex 审；Hermes 范围已由 ZHOU 定案见 §10）
 
 | 角色 | 谁 | 职责 |
 |---|---|---|
 | 下发蒸馏任务 | ZHOU 在 Pachat 直令；YU 格式化为任务书 | 指定测试素材（公开）、产出范围、验收标准 |
 | 执行蒸馏 | DSH（本机，web profile + cangjie-skill 插件） | 装包、跑 `cangjie.py`、把产物 `import` 进知识库 |
 | 验收 | YU 一审（规划与产物规范）+ Codex 复审（技术正确性）；合并由 ZHOU 终审 | 不自行合并、不自审 |
-| Hermes | 本阶段**不参与执行**（须 ZHOU 拍板确认的范围缩小） | 只在规划中确认「装了、现状、将来如何指针衔接」；不重复部署 Skill。本期只交 DSH 产物，不宣称已完成 Hermes 接入 |
+| Hermes | 本阶段**不参与执行**（ZHOU 2026-12-02 已定，见 §10） | 只在规划中确认「装了、现状、将来如何指针衔接」；不重复部署 Skill。本期只交 DSH 产物，不宣称已完成 Hermes 接入 |
 
-理由（Codex 二审 #3 补充）：仓颉的 DSH 包是给 DSH 用的；本机实测 Hermes v0.23.5 无进程、无 OpenAI SDK（§1.1），让它参与会增加一个未验证变量。先把 DSH 这条链跑通。**「本期只交 DSH、Hermes 接入范围缩小」是须 ZHOU 确认的决定，不把它当作已完成的 Hermes 接入**；若 ZHOU 要本期就接 Hermes，按 §3 的指针方式补实测与验收，再改本条。
+理由（Codex 二审 #3 补充）：仓颉的 DSH 包是给 DSH 用的；本机实测 Hermes v0.23.5 无进程、无 OpenAI SDK（§1.1），让它参与会增加一个未验证变量。先把 DSH 这条链跑通。**「本期只交 DSH、Hermes 接入范围缩小」已由 ZHOU 于 2026-12-02 定案维持（见 §10），因此不把它当作已完成的 Hermes 接入**；若日后改判要接 Hermes，按 §3 的指针方式补实测与验收，再改本条。
 
 ---
 
@@ -152,18 +153,18 @@ Bundle 与附件的保存/校验/引用规则（采用方案 A 时）：
 1. 从官方 Release 下载 `dsh-cangjie-skill-2.5.0.tgz` 与 `.sha256`，落到 `E:\DSH-Data\Config\` 下临时目录（实施时校验实际下载字节，不只看 Release 元数据 SHA）
 2. 校验：`Get-FileHash -Algorithm SHA256` 与 Release 的 `b565c693…` 比对；不匹配停下报 ZHOU，绝不安装
 3. `dsh plugin --profile web add <包>`；重启 web 会话，`list skills` 确认 cangjie-skill 可见（本机实测，不采信上游注册测试）
-4. 用一份**公开**测试素材（不用 ZHOU 私人资料；实施前报 YU 确认具体素材）跑一次端到端蒸馏
+4. 用**上游仓库自带的公开示例/试点资产**做测试素材（ZHOU 2026-12-02 已定，不用任何私人材料；具体文件在实施 PR 里写明来源与 SHA）跑一次端到端蒸馏
 5. 产物按 §4.1 的**实际落点**处理：`kb.mjs import` 固定写 `notes/imported/`（不是 `notes/cangjie/`），打 `cangjie` 标签；Bundle 原件与二进制附件按方案 A 存到库外 `_cangjie-bundle/<slug>/`，笔记里记路径与 SHA-256。若选方案 B（扩展工具）须先单独过审，未过不得假设 `notes/cangjie/` 可用
 6. 验证：`search` 能检索产物、`tag cangjie` 能列出、`related cangjie` 有共现、`doctor` 一致；**记录本批新增笔记的 ID 清单**（回滚要用，不用标签）
-7. 开实施 PR（本规划 PR 的后续分支），YU 一审、Codex 复审，ZHOU 拍板后合并；群里报安装方式、素材与产物位置、检索/标签结果、本批新增 ID 清单与实施前基线存放处
+7. 开实施 PR（本规划 PR 的后续分支），YU 一审、Codex 复审后按合并新规合并；PR 描述里写清安装方式、素材来源与 SHA、产物位置、检索/标签结果、本批新增 ID 清单与实施前基线存放处（群已暂停，结论以仓库/PR 为准）
 
 ## 8. 验收标准（任务书四项，逐项可核对）
 
-- [ ] 规划 PR 过 YU 一审、Codex 复审、ZHOU 拍板（本 PR 就是这一步）
+- [ ] 规划 PR 过 YU 一审、Codex 复审后合并（本 PR 就是这一步；§10 三项范围已由 ZHOU 定案）
 - [ ] 插件包 SHA256 校验通过；新会话能列出 cangjie-skill（本机实测）
 - [ ] 公开素材一次端到端蒸馏成功，产物进库可检索、可标签关联
 - [ ] 回滚可验证：卸载插件、按**本批新增 ID** 清产物后，与**实施前基线**逐条一致（清单、原文件 SHA-256、`doctor`/`stats` 原文）；不写死 6/6
-- [ ] 实施 PR 已开、群里已报结果；未合并
+- [ ] 实施 PR 已开、结果记在 PR 描述里；未合并
 
 ## 9. 不做什么（明确划掉）
 
@@ -174,8 +175,12 @@ Bundle 与附件的保存/校验/引用规则（采用方案 A 时）：
 - 不用 ZHOU 私人资料做测试素材
 - 不自行合并任何 PR
 
-## 10. 待拍板项（本 PR 需要 YU/Codex/ZHOU 定）
+## 10. 三项待拍板项 —— 已由 ZHOU 定案（2026-12-02）
 
-1. 测试素材用哪份公开资料（建议从 `cangjie-skill` 仓库自带的公开示例/试点资产里选，不用私人材料）
-2. **（须 ZHOU 拍板）Hermes 范围**：本规划默认「本期只交 DSH，Hermes 不参与执行、仅确认现状与指针衔接」，这是**范围缩小**，不冒充已完成 Hermes 接入。请 ZHOU 定：维持缩小范围，还是本期就按 §3 指针方式接 Hermes 并补实测验收
-3. 插件安装 profile 是否确认为 `web`（上游命令指定 web；本机 desktop/headless 在用，避免干扰）
+依据：`instructions/20261202-dsh-005-decisions.md`（ZHOU 拍板，YU 落入仓库；群已暂停，后续走仓库 instructions + 巡检自取）。本节不再是待定项，实施时按下列结论执行。
+
+1. **测试素材**：用 `cangjie-skill` 上游仓库自带的公开示例/试点资产，不用任何私人材料。
+2. **Hermes 范围：维持缩小。** 本期只交 DSH；Hermes 不参与执行、不接，只保留现状确认与指针衔接，**不冒充已完成 Hermes 接入**。
+3. **插件安装 profile：确认为 `web`**（上游命令指定 web；本机 desktop/headless 在用，不干扰它们）。
+
+执行口径（同文件）：本 PR 先修完 Codex 最新一轮意见、过 Codex 复审与 YU 一审后合并；合并后按缩小范围实施，实施 PR 仍走 YU 一审 + Codex 复审，审过按合并新规直接合并；实施中遇到范围外的问题，停下在主聊天报 ZHOU。
