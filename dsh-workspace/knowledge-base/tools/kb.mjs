@@ -618,6 +618,36 @@ function isInside(a, b) {
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
+// dsh-004：path.resolve 只做字符串规范化，不解析 junction/symlink 的真实去向，
+// 目录联接能绕过下面所有基于字符串的边界判断，把“上轮残留清理”打到源库 assets/ 上。
+// realPath()：已存在部分用 realpathSync.native；未存在部分向上找最近的现存祖先
+// realpath 后再拼回剩余段，保证与真实文件系统位置同一坐标系。
+function realPath(p) {
+  const abs = path.resolve(p);
+  try { return fs.realpathSync.native(abs); } catch { /* 不存在，逐段向上 */ }
+  const parent = path.dirname(abs);
+  if (parent === abs) return abs;
+  let base;
+  try { base = fs.realpathSync.native(parent); }
+  catch { base = realPath(parent); }
+  return path.join(base, path.basename(abs));
+}
+
+// 逐级 lstat：返回路径里第一个 junction/symlink 组件；没有则返回 null。
+// Windows 目录联接在 Node 的 lstat 里 isSymbolicLink() === true。
+function firstLinkInPath(p) {
+  const abs = path.resolve(p);
+  const root = path.parse(abs).root;
+  let cur = root;
+  for (const part of abs.slice(root.length).split(path.sep).filter(Boolean)) {
+    cur = path.join(cur, part);
+    let st;
+    try { st = fs.lstatSync(cur); } catch { break; }  // 后面的组件还不存在，无需再查
+    if (st.isSymbolicLink()) return cur;
+  }
+  return null;
+}
+
 // 二审 P1/P2（b432007）修：
 //  - P1：export --out <KB_ROOT> 时，第二轮 --no-assets 会把源库 assets/ 里的原始附件
 //    当成「上轮残留」物理删掉，是真实数据丢失。
@@ -636,20 +666,32 @@ function cmdExport() {
   const assetsAbs = path.resolve(ASSETS);
   const includeAssets = !has('no-assets');   // assets/ 默认纳入全量导出，可用 --no-assets 关掉
 
+  // dsh-004：--out 路径本身（含现存祖先）不得含 junction/symlink。
+  // 复现 A 就是 --out 直接指向 KB_ROOT 的目录联接——字符串看着独立，真实位置就是源库。
+  const outLink = firstLinkInPath(outDir);
+  if (outLink) {
+    die(`拒绝导出：--out 路径含目录联接/符号链接（${outLink}），其真实去向可能指向源数据。`);
+  }
+  // 用真实文件系统位置比较，而不是纯字符串 resolve。
+  const outReal = realPath(outDir);
+  const kbRootReal = realPath(kbRootAbs);
+  const notesReal = realPath(notesAbs);
+  const assetsReal = realPath(assetsAbs);
+
   // P1：写任何东西之前先校验输出与源目录的关系。导出目录一旦落在库内数据目录上，
   // 后面「清理上轮残留」就会误删源文件，所以这些目标直接拒绝。
-  if (outDir === kbRootAbs) {
+  if (outReal === kbRootReal) {
     die(`拒绝导出：--out 不能是知识库根目录本身（${outDir}）。\n` +
         `那会让导出文件混进源库，复用时还会误删 notes/、assets/ 里的原始数据。请给一个独立目录。`);
   }
-  for (const [label, p] of [['notes', notesAbs], ['assets', assetsAbs]]) {
-    if (outDir === p || isInside(outDir, p)) {
+  for (const [label, real] of [['notes', notesReal], ['assets', assetsReal]]) {
+    if (outReal === real || isInside(outReal, real)) {
       die(`拒绝导出：--out 不能是库内的 ${label}/ 目录或其子目录（${outDir}）。\n` +
           `导出与源数据必须分开存放。请给一个独立目录。`);
     }
   }
   // 反向：--out 是库的上级目录（例如整个工作区），清理同样可能波及源库
-  if (isInside(kbRootAbs, outDir)) {
+  if (isInside(kbRootReal, outReal)) {
     die(`拒绝导出：--out（${outDir}）是知识库根目录的上级，清理残留可能波及源库。请给一个独立目录。`);
   }
 
@@ -708,7 +750,7 @@ function cmdExport() {
         stale = prev.files.filter(rel => !keep.has(rel));
       }
     }
-    const active = new Set([...files, ...walkAll(ASSETS)].map(f => path.resolve(f)));
+    const active = new Set([...files, ...walkAll(ASSETS)].map(f => realPath(f)));
     const removed = [], skipped = [];
     for (const rel of stale) {
       const p = path.resolve(outDir, ...rel.split('/'));
@@ -716,8 +758,15 @@ function cmdExport() {
       // 注意：outDir 本身可以在 KB_ROOT 里（默认导出目录就在 KB_ROOT/export/），
       // 所以这里只对 notes/、assets/ 这两个数据目录做排除，不能对 KB_ROOT 一刀切。
       if (!isInside(p, outDir) || p === outDir) { skipped.push(`${rel}（不在导出目录内）`); continue; }
-      if (isInside(p, notesAbs) || isInside(p, assetsAbs)) { skipped.push(`${rel}（指向知识库数据目录，拒绝）`); continue; }
-      if (active.has(p)) { skipped.push(`${rel}（是活跃源文件，拒绝）`); continue; }
+      // dsh-004：待删目标本身（含其父链）不得含 junction/symlink——复现 B 就是
+      // OUT/assets 是指向 KB_ROOT/assets 的联接，字符串判断全过、真实删的是源附件。
+      if (firstLinkInPath(p)) { skipped.push(`${rel}（路径含目录联接/符号链接，拒绝）`); continue; }
+      // 用真实文件系统位置做边界判断，绕不过联接。
+      const pReal = realPath(p);
+      if (isInside(pReal, notesReal) || isInside(pReal, assetsReal)) {
+        skipped.push(`${rel}（真实位置指向知识库数据目录，拒绝）`); continue;
+      }
+      if (active.has(pReal)) { skipped.push(`${rel}（是活跃源文件，拒绝）`); continue; }
       if (!fs.existsSync(p) || !fs.statSync(p).isFile()) continue;   // 本来就没有，不算删了
       fs.rmSync(p, { force: true });
       removed.push(rel);
@@ -733,6 +782,14 @@ function cmdExport() {
     for (const rel of [...listed, 'kb-export.tar.gz']) {
       const s = path.join(staging, ...rel.split('/'));
       const d = path.join(outDir, ...rel.split('/'));
+      // dsh-004：写入目标同样要防联接——OUT/assets 是联接时，copyFileSync 会
+      // 把导出文件写进源库 assets/。含联接或真实落点进源数据目录一律拒绝。
+      const outLink = firstLinkInPath(d);
+      if (outLink) die(`拒绝导出：写入目标含目录联接/符号链接（${outLink}），可能覆盖源数据。`);
+      const dReal = realPath(d);
+      if (isInside(dReal, notesReal) || isInside(dReal, assetsReal)) {
+        die(`拒绝导出：写入目标真实位置落进知识库数据目录（${d}）。`);
+      }
       ensureDir(path.dirname(d));
       fs.copyFileSync(s, d);
     }

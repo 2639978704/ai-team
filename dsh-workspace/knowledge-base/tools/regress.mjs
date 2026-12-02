@@ -9,6 +9,9 @@
  *      全量导出必须带 assets/；manifest.files 与实际归档条目一致。
  *   3. 敏感检查：email/password 藏在 frontmatter 的 title/tags/source 里也必须拒（add 与 import 都测）。
  *   4. 备份：add/import/remove/restore 四个会改库的入口都必须触发当天首次备份。
+ *   5. dsh-004（Codex #167 P1）：目录联接（junction/symlink）不得绕过源数据保护——
+ *      A. --out 指向 KB_ROOT 的联接；B. OUT/assets 指向 KB_ROOT/assets 的联接。
+ *      两条都要求写删前拒绝/跳过，源文件集合与 SHA-256 不变。
  *
  * 用法: node tools/regress.mjs [--keep]（--keep 保留临时库，便于出事时翻现场）
  * 退出码: 0 全过；1 有失败。
@@ -357,6 +360,76 @@ test('#2f 路径变体（相对 .\\export / 正斜杠 / 末尾反斜杠）都要
   return `三种写法均清理干净且报告与实际一致：${results.join('、')}`;
 });
 
+// dsh-004（Codex #167 的 P1）：目录联接绕过源数据保护删除附件。
+// 两条独立复现，全部在隔离临时库里跑，断言「写删前拒绝 + 源文件集合与 SHA 不变」。
+function makeJunction(target, linkPath) {
+  try { fs.symlinkSync(target, linkPath, 'junction'); }
+  catch { fs.symlinkSync(target, linkPath, 'dir'); }
+}
+function seedAsset(root, name = 'original.bin') {
+  const p = path.join(root, 'assets', name);
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  fs.writeFileSync(p, Buffer.from('ORIGINAL-ASSET-' + name));
+  return p;
+}
+const assetSet = (root) => {
+  const d = path.join(root, 'assets');
+  if (!fs.existsSync(d)) return {};
+  const m = {};
+  for (const f of fs.readdirSync(d, { recursive: true })) {
+    const p = path.join(d, String(f));
+    if (fs.statSync(p).isFile()) m[String(f).replace(/\\/g, '/')] = sha(p);
+  }
+  return m;
+};
+const sameSet = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+test('#2g junction 复现 A：--out 指向 KB_ROOT 的目录联接，导出被拒且源附件不变', () => {
+  const root = freshRoot('juncA');
+  kb(root, ['add', '--title', '联接A笔记', '--tags', 'j', '--text', '正文 联接A唯一词。']);
+  const asset = seedAsset(root);
+  const before = assetSet(root);
+  // --out 是库外一个指向 KB_ROOT 的目录联接
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-juncA-out-'));
+  CREATED.push(outside);
+  const outDir = path.join(outside, 'OUT');
+  makeJunction(root, outDir);
+  const r1 = tryKb(root, ['export', '--out', outDir]);
+  const r2 = tryKb(root, ['export', '--out', outDir, '--no-assets']);
+  if (r1.code === 0 || r2.code === 0) throw new Error(`库根联接作为 --out 未被拒绝（首轮 ${r1.code}，二轮 ${r2.code}）`);
+  if (!/拒绝导出/.test(r1.err + r2.err)) throw new Error(`拒绝信息不对：${(r1.err + r2.err).trim()}`);
+  if (!sameSet(assetSet(root), before)) throw new Error('源附件集合或 SHA 发生变化');
+  return `首轮/二轮均 exit 1 拒绝；源附件集合与 SHA 未变（${Object.keys(before).join(', ')}）`;
+});
+
+test('#2h junction 复现 B：OUT/assets 指向 KB_ROOT/assets 的联接，清理/写入不删源附件', () => {
+  const root = freshRoot('juncB');
+  kb(root, ['add', '--title', '联接B笔记', '--tags', 'j', '--text', '正文 联接B唯一词。']);
+  const asset = seedAsset(root);
+  const before = assetSet(root);
+  const out = path.join(root, '..', path.basename(root) + '-OUT');
+  CREATED.push(out);
+  fs.mkdirSync(out, { recursive: true });
+  // 首轮正常导出（建立 OUT/assets）
+  kb(root, ['export', '--out', out]);
+  // 把 OUT/assets 换成指向源库 assets 的联接
+  const outAssets = path.join(out, 'assets');
+  if (fs.existsSync(outAssets)) fs.rmSync(outAssets, { recursive: true, force: true });
+  makeJunction(path.join(root, 'assets'), outAssets);
+  // 二轮 --no-assets：清理阶段不得删源附件；写入阶段若产出 assets 也必须拒绝
+  const r2 = tryKb(root, ['export', '--out', out, '--no-assets']);
+  if (!sameSet(assetSet(root), before)) throw new Error('二轮 --no-assets 后源附件集合或 SHA 变化');
+  if (r2.code === 0 && !/跳过/.test(r2.out)) {
+    throw new Error(`二轮未报告跳过联接目标：${r2.out.trim()}`);
+  }
+  // 带 assets 再导一次：写入目标含联接时必须拒绝
+  const r3 = tryKb(root, ['export', '--out', out]);
+  if (r3.code === 0) throw new Error('带 assets 导出时 OUT/assets 联接未被拒绝（exit 0）');
+  if (!/拒绝导出/.test(r3.err)) throw new Error(`写入侧拒绝信息不对：${r3.err.trim()}`);
+  if (!sameSet(assetSet(root), before)) throw new Error('三轮后源附件集合或 SHA 变化');
+  return `二轮跳过联接目标、三轮带附件导出被拒；源附件集合与 SHA 全程未变`;
+});
+
 // 在指定 cwd 下跑 kb（相对路径变体需要）
 function kbAt(root, args, cwd) {
   const r = spawnSync(process.execPath, [KB, ...args], {
@@ -594,7 +667,7 @@ function tarEntries(file) {
 
 // ---------------------------------------------------------------- 收尾
 let pass = 0;
-console.log('kb.mjs 回归测试（四处二审缺陷，全部在临时库里实跑）\n');
+console.log('kb.mjs 回归测试（二审四处 + dsh-004 联接 P1，全部在临时库里实跑）\n');
 for (const r of results) {
   console.log(`${r.ok ? '✅' : '❌'} ${r.name}`);
   if (r.detail) console.log(`   ${r.detail}`);
