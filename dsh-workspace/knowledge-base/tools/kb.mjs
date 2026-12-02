@@ -652,6 +652,33 @@ function firstLinkInPath(p) {
   return null;
 }
 
+// Codex 二审 #2（cb7e511 之后）：写入目标本身与父链必须能当普通文件写。
+// 只查联接和真实位置还不够——OUT/assets 里若有一个与待写附件同名的普通目录，
+// 预检会放行，删除阶段先把旧快照删了，copyFileSync 才在目录上报错，旧快照就毁了。
+// 这里在首次改动前把「现有类型 + 父链」一次确认完；确认不了返回原因，由调用方整体拒绝。
+function checkWritableFileShape(d, outDir) {
+  let st = null;
+  try { st = fs.statSync(d); } catch (e) {
+    if (e.code !== 'ENOENT') return `无法 stat（${e.code}）`;
+  }
+  if (st && !st.isFile()) return '已存在且不是普通文件（同名目录/设备等），无法安全覆盖';
+  // 父链：从 d 的父目录一路查到 outDir（含）。已存在的每一级必须是目录。
+  let cur = path.dirname(path.resolve(d));
+  const stop = path.resolve(outDir);
+  while (isInside(cur, stop)) {
+    let pst = null;
+    try { pst = fs.statSync(cur); } catch (e) {
+      if (e.code !== 'ENOENT') return `父路径 ${cur} 无法 stat（${e.code}）`;
+    }
+    if (pst && !pst.isDirectory()) return `父路径 ${cur} 不是目录`;
+    if (cur === stop) break;
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return null;
+}
+
 // 二审 P1/P2（b432007）修：
 //  - P1：export --out <KB_ROOT> 时，第二轮 --no-assets 会把源库 assets/ 里的原始附件
 //    当成「上轮残留」物理删掉，是真实数据丢失。
@@ -792,6 +819,10 @@ function cmdExport() {
       if (isInside(dReal, notesReal) || isInside(dReal, assetsReal)) {
         unsafe.push(`写入目标 ${rel} 真实位置落进知识库数据目录`); continue;
       }
+      // Codex 二审 #2：目标现有类型与父链也要在首次改动前确认；同名目录会让
+      // 「先删旧快照、后复制」的写入在复制时失败，旧快照无法回滚。
+      const shape = checkWritableFileShape(d, outDir);
+      if (shape) { unsafe.push(`写入目标 ${rel} ${shape}`); continue; }
       writePlan.push({ rel, s, d });
     }
     // 任一清理/写入目标不安全或无法确认：整体拒绝，零改动、非零退出。

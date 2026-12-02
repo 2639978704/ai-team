@@ -450,21 +450,57 @@ test('#2h junction 复现 B：OUT/assets 指向 KB_ROOT/assets 的联接，写�
 });
 
 // Codex 二审 #2：拒绝导出后不得在 %TEMP% 留下含 notes/、notes.jsonl、归档的 staging 副本。
+// 必须挑一个「staging 已建好之后才拒绝」的场景，否则证明不了 finally 会清理：
+// 旧的 --out 联接是在建 staging 之前就拒绝的，测不到 finally。
 test('#2i 拒绝导出后 staging 临时目录无残留（die 不再绕过 finally）', () => {
   const root = freshRoot('noresidue');
   kb(root, ['add', '--title', '残留测试笔记', '--tags', 'j', '--text', '正文 残留唯一词。']);
   seedAsset(root);
+  const out = path.join(root, '..', path.basename(root) + '-OUT');
+  CREATED.push(out);
+  fs.mkdirSync(out, { recursive: true });
+  kb(root, ['export', '--out', out]);          // 先有一轮正常快照，制造待清理项
+  // 把 OUT/assets 换成指向源库 assets 的联接：写删前预检在 staging 建好之后才拒绝。
+  const outAssets = path.join(out, 'assets');
+  fs.rmSync(outAssets, { recursive: true, force: true });
+  makeJunction(path.join(root, 'assets'), outAssets);
   const before = new Set(fs.readdirSync(os.tmpdir()).filter(n => n.startsWith('kb-export-')));
-  // 触发一次「写入目标含联接」的拒绝（die 路径），该路径发生在 staging 已建好之后。
-  const rootLink = path.join(root, '..', path.basename(root) + '-LINK');
-  CREATED.push(rootLink);
-  makeJunction(root, rootLink);
-  const r = tryKb(root, ['export', '--out', rootLink]);
-  if (r.code === 0) throw new Error('联接 --out 未被拒绝');
+  const r = tryKb(root, ['export', '--out', out]);
+  if (r.code === 0) throw new Error('联接写入目标未被拒绝');
+  if (!/拒绝导出/.test(r.err)) throw new Error(`拒绝信息不对：${r.err.trim()}`);
   const after = fs.readdirSync(os.tmpdir()).filter(n => n.startsWith('kb-export-'));
   const leaked = after.filter(n => !before.has(n));
   if (leaked.length) throw new Error(`拒绝后残留 staging 临时目录：${leaked.join(', ')}`);
-  return `拒绝导出后无新增 kb-export-* 临时目录（finally 已清理 staging）`;
+  return `staging 建好后才拒绝，拒绝后无新增 kb-export-* 临时目录（finally 已清理 staging）`;
+});
+
+// Codex 二审 #4：写入目标同名普通目录时，必须在首次改动前整体拒绝——
+// 旧快照（含旧 manifest 指向的笔记）、旧清单、源库、目录内文件一个字节都不能变。
+test('#2j 写入目标同名普通目录：首次改动前整体拒绝，旧快照/清单/源库不变', () => {
+  const root = freshRoot('dirclash');
+  kb(root, ['add', '--title', '目录冲突笔记', '--tags', 'j', '--text', '正文 目录冲突唯一词。']);
+  const asset = seedAsset(root);                 // assets/original.bin
+  const out = path.join(root, '..', path.basename(root) + '-OUT');
+  CREATED.push(out);
+  fs.mkdirSync(out, { recursive: true });
+  kb(root, ['export', '--out', out]);            // 旧快照 + 旧清单
+  const srcBefore = snapshotTree(root);
+  const manifestBefore = sha(path.join(out, 'manifest.json'));
+  // 把旧快照里的附件换成同名普通目录：写入目标已存在且不是普通文件。
+  const clash = path.join(out, 'assets', path.basename(asset));
+  fs.rmSync(clash, { force: true });
+  fs.mkdirSync(clash, { recursive: true });
+  fs.writeFileSync(path.join(clash, 'inside.txt'), 'keep-me');
+  const outBefore = snapshotTree(out);
+  const r = tryKb(root, ['export', '--out', out]);
+  if (r.code === 0) throw new Error(`同名目录写入目标未被拒绝（exit 0）：${r.out.trim()}`);
+  if (!/拒绝导出/.test(r.err)) throw new Error(`拒绝信息不对：${r.err.trim()}`);
+  if (!sameSet(snapshotTree(root), srcBefore)) throw new Error('源库文件集合或 SHA 变化');
+  if (!sameSet(snapshotTree(out), outBefore)) throw new Error('旧导出目录文件集合或 SHA 变化');
+  if (sha(path.join(out, 'manifest.json')) !== manifestBefore) throw new Error('旧清单被改写');
+  if (!fs.statSync(clash).isDirectory()) throw new Error('同名目录被删/被替换');
+  if (!fs.existsSync(path.join(clash, 'inside.txt'))) throw new Error('同名目录里的文件被删');
+  return `同名目录写入目标整体 exit 1 拒绝；旧快照、旧清单、源库、目录内文件全程未变`;
 });
 
 // 在指定 cwd 下跑 kb（相对路径变体需要）
